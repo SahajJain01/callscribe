@@ -1,17 +1,24 @@
 // Private channel between this content script (isolated world) and CallScribe's MAIN-world
-// scripts (src/page/*.js). Runs at document_start, after the MAIN-world scripts (manifest
-// order) and before any page script.
+// scripts (src/page/*.js). Runs at document_start, before any page script.
 //
-// Handover: the MAIN-world scripts have each registered a one-shot listener on window for
-// HANDSHAKE. This script creates a detached element (never inserted into the document) and
-// dispatches HANDSHAKE once, synchronously, with that element as relatedTarget. DOM nodes are
-// shared between worlds, so every MAIN-world script receives the same element, removes its
-// listener and from then on talks only through events dispatched on that element. No page
-// script has run yet, so none can see the handshake, and none ever gets a reference to the
-// element: events on a detached node don't propagate to window or document. A page script
-// that later dispatches its own HANDSHAKE finds no listener left. The MAIN-world side calls
-// natives captured at document_start, so prototypes patched later by the page don't see the
-// traffic either. CustomEvent detail is structured-cloned between worlds (ArrayBuffers included).
+// Handover: each MAIN-world script registers a one-shot listener on window for HANDSHAKE.
+// This script creates a detached element (never inserted into the document) and dispatches
+// HANDSHAKE, synchronously, with that element as relatedTarget. DOM nodes are shared between
+// worlds, so every MAIN-world script receives the same element, removes its listener and from
+// then on talks only through events dispatched on that element. No page script has run yet,
+// so none can see the handshake, and none ever gets a reference to the element: events on a
+// detached node don't propagate to window or document. A page script that later dispatches
+// its own HANDSHAKE finds no listener left. The MAIN-world side calls natives captured at
+// document_start, so prototypes patched later by the page don't see the traffic either.
+// CustomEvent detail is structured-cloned between worlds (ArrayBuffers included).
+//
+// Order: Chrome does not keep manifest order between worlds. This script can run before the
+// MAIN-world scripts (seen in a real browser session: every Meet tab then had a dead channel,
+// so no caption feed and no audio). So each MAIN-world script, once its listener is in place,
+// dispatches READY on window, and this script answers with the same HANDSHAKE again. It
+// answers only while the document has no element but <html> (no page code can exist yet: a
+// <script>, an SVG script and an inline handler all need an element), at most once per
+// MAIN-world script, and stops listening once the page has content or has loaded.
 //
 // API (globalThis.CallScribe.bridge, isolated world only):
 //   send(msg)        -> deliver msg ({ type, ... }) to the MAIN world, synchronously
@@ -32,6 +39,7 @@
 ;(function () {
   "use strict"
   const HANDSHAKE = "__callscribe_bridge"
+  const READY = "__callscribe_bridge_ready"
   const TO_PAGE = "__callscribe_to_page"
   const TO_EXT = "__callscribe_to_ext"
   const CS = (globalThis.CallScribe = globalThis.CallScribe || {})
@@ -52,7 +60,24 @@
       }
     }
   })
-  window.dispatchEvent(new MouseEvent(HANDSHAKE, { relatedTarget: node }))
+  const handshake = () => window.dispatchEvent(new MouseEvent(HANDSHAKE, { relatedTarget: node }))
+  handshake()
+  // A MAIN-world script that loaded after us asks for the handshake (see "Order" above).
+  const stopAnswering = () => {
+    window.removeEventListener(READY, onReady, true)
+    document.removeEventListener("DOMContentLoaded", stopAnswering, true)
+  }
+  // At most one answer per MAIN-world script that can ask (render-keepalive, audio-hook,
+  // meet-channels), whichever site this is.
+  let answers = 3
+  const pageContent = () => document.scripts.length > 0 || document.getElementsByTagName("*").length > 1
+  function onReady() {
+    if (pageContent() || answers <= 0) return stopAnswering() // never hand the node out again
+    answers--
+    handshake()
+  }
+  window.addEventListener(READY, onReady, true)
+  document.addEventListener("DOMContentLoaded", stopAnswering, true)
 
   CS.bridge = {
     send(msg) {

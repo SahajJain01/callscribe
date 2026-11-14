@@ -14,6 +14,8 @@
   Object.defineProperty(window, "__callscribeMeetChannels", { value: true })
 
   const HANDSHAKE = "__callscribe_bridge"
+  const READY = "__callscribe_bridge_ready" // see src/content/bridge.js, "Order"
+  const NativeEvent = Event
   const TO_PAGE = "__callscribe_to_page"
   const TO_EXT = "__callscribe_to_ext"
   const isLabel = (l) => l === "captions_v2" || l === "collections"
@@ -87,6 +89,8 @@
     })
   }
   call(addListener, window, HANDSHAKE, onHandshake, true)
+  // The bridge may have run before us (Chrome doesn't keep order between worlds): ask it again.
+  try { call(dispatch, window, new NativeEvent(READY)) } catch {}
 
   const channels = new NativeMap() // label -> newest RTCDataChannel
   const tapped = new NativeWeakSet()
