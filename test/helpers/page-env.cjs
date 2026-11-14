@@ -93,6 +93,7 @@ function createPage(opts = {}) {
     addEventListener(type, fn, o) { if (type === "ended") this.listeners++; return super.addEventListener(type, fn, o) }
     removeEventListener(type, fn, o) { if (type === "ended") this.listeners--; return super.removeEventListener(type, fn, o) }
     stop() { this._state = "ended" } // like Chrome: a local stop() fires no "ended" event
+    clone() { const t = new Track(this._kind); t.clonedFrom = this; return t }
     end() { this._state = "ended"; fire(this, new FakeEvent("ended")) } // the remote side went away
   }
   class RTCRtpReceiver {
@@ -157,25 +158,69 @@ function createPage(opts = {}) {
     setTargetAtTime(v) { this._v = v }
     cancelScheduledValues() {}
   }
+  // Connections are kept per (output, input) and disconnect() mirrors every native overload,
+  // including their errors, so the speaker tap's bookkeeping is tested against real semantics.
+  const InvalidAccess = (m) => new Error("InvalidAccessError: " + m)
   class AudioNode {
-    constructor(ctx) { this.ctx = ctx; this.out = []; this.disconnected = false }
-    connect(n) { this.out.push(n); return n }
-    disconnect() { this.out = []; this.disconnected = true }
+    constructor(ctx, outputs = 1) { this.ctx = ctx; this.conns = []; this.disconnected = false; this._outputs = outputs }
+    get context() { return this.ctx }
+    get numberOfOutputs() { return this._outputs }
+    get out() { return this.conns.map((c) => c.to) }
+    connect(n, output = 0, input = 0) {
+      if (n instanceof AudioParam) {
+        if (n.ctx && n.ctx !== this.ctx) throw InvalidAccess("different contexts")
+      } else if (!(n instanceof AudioNode)) throw new TypeError("not an AudioNode or AudioParam")
+      else if (n.ctx !== this.ctx) throw InvalidAccess("different contexts")
+      if (output >= this._outputs) throw new Error("IndexSizeError: output")
+      const param = n instanceof AudioParam
+      if (!this.conns.some((c) => c.to === n && c.o === output && c.i === (param ? -1 : input))) this.conns.push({ to: n, o: output, i: param ? -1 : input })
+      return param ? undefined : n
+    }
+    disconnect(...a) {
+      if (a.length === 0) { this.conns = []; this.disconnected = true; return }
+      if (typeof a[0] !== "object") {
+        if (a[0] >= this._outputs) throw new Error("IndexSizeError: output")
+        this.conns = this.conns.filter((c) => c.o !== a[0])
+        if (!this.conns.length) this.disconnected = true
+        return
+      }
+      const [to, o, i] = a
+      const hit = (c) => c.to === to && (o === undefined || c.o === o) && (i === undefined || c.i === i)
+      if (!this.conns.some(hit)) throw InvalidAccess("not connected")
+      this.conns = this.conns.filter((c) => !hit(c))
+    }
   }
+  class AudioDestinationNode extends AudioNode {}
   class GainNode extends AudioNode {
-    constructor(ctx) { super(ctx); this._gain = new AudioParam(1) }
+    constructor(ctx) { super(ctx); this._gain = new AudioParam(1); this._gain.ctx = ctx }
     get gain() { return this._gain }
   }
   class ConstantSourceNode extends AudioNode {
-    constructor(ctx) { super(ctx); this._offset = new AudioParam(1); this.started = false }
+    constructor(ctx) { super(ctx); this._offset = new AudioParam(1); this._offset.ctx = ctx; this.started = false }
     get offset() { return this._offset }
     start() { this.started = true }
   }
+  class ChannelSplitterNode extends AudioNode {}
+  class OscillatorNode extends AudioNode {}
   class MediaStreamAudioDestinationNode extends AudioNode {
-    constructor(ctx) { super(ctx); this._stream = new MediaStream() }
+    constructor(ctx) { super(ctx); const t = new Track("audio"); t.fromDest = this; this._stream = new MediaStream([t]) }
     get stream() { return this._stream }
   }
-  class MediaStreamAudioSourceNode extends AudioNode {}
+  class MediaStreamAudioSourceNode extends AudioNode {
+    constructor(ctx, o) {
+      super(ctx)
+      if (!o || !(o.mediaStream instanceof MediaStream)) throw new TypeError("mediaStream required")
+      this.track = o.mediaStream.tracks[0]
+    }
+  }
+  class MediaStreamTrackAudioSourceNode extends AudioNode {
+    constructor(ctx, o) {
+      super(ctx)
+      if (!o || !(o.mediaStreamTrack instanceof Track)) throw new TypeError("mediaStreamTrack required")
+      this.track = o.mediaStreamTrack
+    }
+  }
+  class MediaElementAudioSourceNode extends AudioNode {}
   class AudioContext {
     constructor() {
       this._state = opts.ctxState || "running"
@@ -183,14 +228,20 @@ function createPage(opts = {}) {
       this.sources = []
       this.gains = []
       this.resumeCalls = 0
+      this._destination = new AudioDestinationNode(this)
       contexts.push(this)
     }
+    get destination() { return this._destination }
     get state() { return this._state }
     get currentTime() { return 0 }
     createMediaStreamDestination() { return (this.dest = new MediaStreamAudioDestinationNode(this)) }
     createConstantSource() { return new ConstantSourceNode(this) }
     createGain() { const n = new GainNode(this); this.gains.push(n); return n }
-    createMediaStreamSource(stream) { const n = new MediaStreamAudioSourceNode(this); n.track = stream.tracks[0]; this.sources.push(n); return n }
+    createMediaStreamSource(stream) { const n = new MediaStreamAudioSourceNode(this, { mediaStream: stream }); this.sources.push(n); return n }
+    createMediaStreamTrackSource(track) { return new MediaStreamTrackAudioSourceNode(this, { mediaStreamTrack: track }) }
+    createMediaElementSource() { return new MediaElementAudioSourceNode(this) }
+    createChannelSplitter(n = 6) { return new ChannelSplitterNode(this, n) }
+    createOscillator() { return new OscillatorNode(this) }
     resume() {
       this.resumeCalls++
       if (opts.resumeRejects) return Promise.reject(new Error("resume refused"))
@@ -202,6 +253,8 @@ function createPage(opts = {}) {
     constructor(tracks) { this.tracks = tracks ? [...tracks] : [] }
     addTrack(t) { this.tracks.push(t) }
     getAudioTracks() { return this.tracks.filter((t) => t.kind === "audio") }
+    // Like the browser: the tracks are cloned natively, not through MediaStreamTrack#clone.
+    clone() { return new MediaStream(this.tracks.map((t) => { const c = new Track(t._kind); c.clonedFrom = t; return c })) }
   }
   class MediaRecorder extends EventTarget {
     constructor(stream, o) {
@@ -239,6 +292,8 @@ function createPage(opts = {}) {
   class Document extends EventTarget {
     get visibilityState() { return this._visibility || "visible" }
     get scripts() { return this._scripts || [] }
+    getElementsByTagName(tag) { return tag === "*" ? [{}, ...(this._elements || [])] : [] } // <html>, plus any the test adds
+    createElement() { return new EventTarget() } // enough for src/content/bridge.js's detached node
   }
   const doc = new Document()
   const posted = [] // anything sent with window.postMessage
@@ -264,7 +319,8 @@ function createPage(opts = {}) {
     setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask, performance: { now: () => now },
     requestAnimationFrame: nativeRAF, cancelAnimationFrame: nativeCancel,
     Document, RTCPeerConnection: PeerConnection, RTCRtpReceiver, RTCTrackEvent, RTCDataChannel, RTCDataChannelEvent, MessageEvent,
-    AudioContext, AudioNode, AudioParam, GainNode, ConstantSourceNode, MediaStreamAudioDestinationNode, MediaStreamAudioSourceNode,
+    AudioContext, AudioNode, AudioDestinationNode, AudioParam, GainNode, ConstantSourceNode, MediaStreamAudioDestinationNode, MediaStreamAudioSourceNode,
+    MediaStreamTrackAudioSourceNode, MediaElementAudioSourceNode, ChannelSplitterNode, OscillatorNode,
     MediaStream, MediaStreamTrack: Track, MediaRecorder, FileReader, Blob, BlobEvent,
     Event, EventTarget, CustomEvent, MouseEvent, Promise, Reflect, Object, Map, Set, WeakMap, WeakSet, Array, ArrayBuffer, DataView,
     Uint8Array, Number, String, Boolean, Error, Date, Math, JSON, console,
@@ -272,6 +328,7 @@ function createPage(opts = {}) {
   vm.createContext(win)
   // Inside the vm, `window` is the context's global proxy, not `win` itself.
   const globalProxy = vm.runInContext("globalThis", win)
+  win.top = globalProxy
 
   function load(file) {
     vm.runInContext(fs.readFileSync(path.join(ROOT, file), "utf8"), win, { filename: file })

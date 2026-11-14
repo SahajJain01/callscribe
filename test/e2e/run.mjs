@@ -64,7 +64,10 @@ const check = (cond, label) => { console.log((cond ? "PASS " : "FAIL ") + label)
 // SCENARIO=muted-alone: no remote audio and you stay muted, so the recording must be silence.
 // It also runs with Spanish UI labels: mute detection must not depend on English text.
 const alone = process.env.SCENARIO === "muted-alone"
-console.log("scenario:", alone ? "muted-alone" : "muted-with-remote")
+// SCENARIO=webaudio: the page plays the call the way Google Meet does (encoded frames taken off the
+// receiver, playback through Web Audio only), so the WebRTC track itself is silent.
+const webaudio = process.env.SCENARIO === "webaudio"
+console.log("scenario:", alone ? "muted-alone" : webaudio ? "webaudio-playback" : "muted-with-remote")
 const { result: { targetId } } = await send("Target.createTarget", { url: "about:blank" })
 const { result: { sessionId } } = await send("Target.attachToTarget", { targetId, flatten: true })
 const evalPage = async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true }, sessionId)).result?.result?.value
@@ -92,7 +95,7 @@ for (let i = 0; i < 20 && (await storedPos()) !== JSON.stringify(parkedPos); i++
 }
 check((await storedPos()) === JSON.stringify(parkedPos), `overlayPos parked near the right edge before the call (${JSON.stringify(parkedPos)})`)
 await send("Runtime.enable", {}, sessionId)
-await send("Page.navigate", { url: "https://app.slack.com/client/T000/C000" + (alone ? "?noremote&locale=es" : "") }, sessionId)
+await send("Page.navigate", { url: "https://app.slack.com/client/T000/C000" + (alone ? "?noremote&locale=es" : webaudio ? "?webaudio" : "") }, sessionId)
 // CallScribe's content-script world in the tab (where the adapter lives).
 const isolatedCtx = () => events.filter((e) => e.method === "Runtime.executionContextCreated" && e.sessionId === sessionId &&
   e.params.context.auxData?.type === "isolated" && /CallScribe/.test(e.params.context.name)).map((e) => e.params.context.id).at(-1)
@@ -305,6 +308,14 @@ if (audio) {
   check(fs.statSync(f).size > (alone ? 1000 : 20000), "audio has data")
   if (alone) check(Number.isFinite(mean) && mean < -60, "muted mic is gated out: recording is silent (mean " + mean + " dB)")
   else check(Number.isFinite(mean) && mean > -50, "remote audio recorded while you are muted (mean " + mean + " dB)")
+  if (webaudio) {
+    // The receiver track was silent (its encoded frames were taken), so the sound must be the
+    // page's own Web Audio playback (660 Hz), not the WebRTC tone (440 Hz).
+    const band = (hz) => Number((execFileSync("sh", ["-c", `ffmpeg -hide_banner -i "${f}" -af "bandpass=f=${hz}:width_type=h:w=40,volumedetect" -f null - 2>&1 | grep mean_volume`]).toString().match(/mean_volume: (-?[\d.]+)/) || [])[1])
+    const at660 = band(660)
+    const at440 = band(440)
+    check(at660 > -45 && at660 > at440 + 15, `Web Audio playback recorded via the speaker tap (660 Hz ${at660} dB vs 440 Hz ${at440} dB)`)
+  }
 }
 
 // Render the popup (as a tab) so its call list can be eyeballed: <work>/popup.png

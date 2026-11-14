@@ -591,7 +591,7 @@
         if (!session.rec.paused) session.audio = type === "started" ? "recording" : "error"
       }
       const detail = { type, id: m.id }
-      for (const k of ["mime", "remote", "mic", "state"]) if (typeof m[k] === "string" || typeof m[k] === "number") detail[k] = m[k]
+      for (const k of ["mime", "remote", "mic", "taps", "tapped", "state"]) if (typeof m[k] === "string" || typeof m[k] === "number") detail[k] = m[k]
       if (typeof m.message === "string") detail.message = m.message.slice(0, 300)
       if (rec.session) post(rec.session, { type: "audio-" + type, id: m.id, detail })
     }

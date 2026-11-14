@@ -16,13 +16,31 @@ const log = (m) => (window.__log = (window.__log || []).concat(m))
 
 async function remoteAudio() {
   // Two peer connections on this page: "Them" sends a 440 Hz tone that we receive as a remote track.
+  // ?webaudio plays it the way Google Meet does now: the page takes the receiver's encoded frames
+  // (createEncodedStreams) and never hands them back, so the WebRTC track stays silent, and the
+  // page's own "decoder" (a tone here) reaches the speakers only through Web Audio.
+  const webaudio = location.search.includes("webaudio")
   const ctx = new AudioContext()
   const osc = ctx.createOscillator(); osc.frequency.value = 440
   const dst = ctx.createMediaStreamDestination(); osc.connect(dst); osc.start()
-  const a = new RTCPeerConnection(), b = new RTCPeerConnection()
+  const a = new RTCPeerConnection(), b = new RTCPeerConnection(webaudio ? { encodedInsertableStreams: true } : undefined)
   a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate)
   b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate)
-  b.ontrack = (e) => { const el = new Audio(); el.srcObject = e.streams[0] || new MediaStream([e.track]); el.play().catch(() => {}); log("remote track") }
+  b.ontrack = (e) => {
+    if (webaudio) {
+      const { readable } = e.receiver.createEncodedStreams()
+      const reader = readable.getReader()
+      const drain = () => reader.read().then((r) => { window.__encodedFrames = (window.__encodedFrames || 0) + 1; if (!r.done) drain() })
+      drain() // frames are consumed and dropped: nothing reaches the track
+      const play = new AudioContext()
+      const decoded = play.createOscillator(); decoded.frequency.value = 660
+      const out = play.createGain()
+      decoded.connect(out); out.connect(play.destination); decoded.start()
+      log("remote track (web audio playback)")
+      return
+    }
+    const el = new Audio(); el.srcObject = e.streams[0] || new MediaStream([e.track]); el.play().catch(() => {}); log("remote track")
+  }
   dst.stream.getTracks().forEach((t) => a.addTrack(t, dst.stream))
   await a.setLocalDescription(await a.createOffer()); await b.setRemoteDescription(a.localDescription)
   await b.setLocalDescription(await b.createAnswer()); await a.setRemoteDescription(b.localDescription)

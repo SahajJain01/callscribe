@@ -23,6 +23,104 @@ async function status(p) {
   return of(p, "status").at(-1)
 }
 
+// --- speaker tap (Meet decodes call audio itself and plays it through Web Audio; its WebRTC
+// receiver tracks stay silent)
+const recCtx = (p) => p.contexts.find((c) => c.dest && c.dest.out.length === 0 && p.recorders.some((r) => r.stream === c.dest.stream))
+const tapOf = (pageCtx) => pageCtx.dest // the hook's MediaStreamAudioDestinationNode in the page's context
+const recorded = (p, track) => { const c = recCtx(p); return Boolean(c && c.sources.some((n) => n.track === track && !n.disconnected && n.out.includes(c.dest))) }
+
+test("audio the page plays through Web Audio is recorded through a tap on its speaker output", async () => {
+  const p = setup()
+  const w = p.win
+  const page = new w.AudioContext()
+  const decoded = page.createGain() // stands in for Meet's decoder worklet output
+  decoded.connect(page.destination)
+  p.toPage({ type: "start", id: "s1", includeMic: true })
+  await p.flush()
+  const tap = tapOf(page)
+  assert.ok(tap, "no tap created in the page's context")
+  assert.ok(decoded.out.includes(tap), "the speaker node isn't connected to the tap")
+  assert.ok(decoded.out.includes(page.destination), "the page's own playback must stay connected")
+  assert.ok(recorded(p, tap.stream.tracks[0]), "the tap's track isn't in the recording mix")
+  const st = await status(p)
+  assert.equal(st.taps, 1)
+  assert.equal(st.tapped, 1)
+  assert.equal(of(p, "started")[0].taps, 1)
+  // A chain wired to the speakers mid-call is tapped at once.
+  const later = page.createGain()
+  later.connect(page.destination)
+  assert.ok(later.out.includes(tap))
+  // Disconnected from the speakers: no longer tapped; everything dropped: tap edge gone too.
+  later.disconnect(page.destination)
+  assert.ok(!later.out.includes(tap), "a node taken off the speakers stays tapped")
+  decoded.disconnect()
+  assert.equal((await status(p)).tapped, 0)
+  decoded.connect(page.destination) // control: reconnected, tapped again
+  assert.ok(decoded.out.includes(tap))
+})
+
+test("a speaker chain with your microphone upstream is never tapped (mic gate stays closed)", async () => {
+  const p = setup()
+  const w = p.win
+  const mic = await micTrack(p)
+  const page = new w.AudioContext()
+  const out = page.createGain()
+  out.connect(page.destination) // tapped while nothing feeds it
+  p.toPage({ type: "start", id: "s1", includeMic: true })
+  await p.flush()
+  assert.ok(out.out.includes(tapOf(page)))
+  // The page routes your mic into it (a sidetone): cut from the tap.
+  const src = page.createMediaStreamSource(new w.MediaStream([mic]))
+  const g = page.createGain()
+  src.connect(g)
+  g.connect(out)
+  assert.ok(!out.out.includes(tapOf(page)), "a chain carrying the mic is still tapped")
+  assert.equal((await status(p)).micGain, 0)
+  // A clone of the mic counts as the mic.
+  const out2 = page.createGain()
+  page.createMediaStreamSource(new w.MediaStream([mic.clone()])).connect(out2)
+  out2.connect(page.destination)
+  assert.ok(!out2.out.includes(tapOf(page)), "a chain carrying a mic clone is tapped")
+  // Control: once the mic is unplugged from the chain, it is tapped again.
+  g.disconnect(out)
+  assert.ok(out.out.includes(tapOf(page)))
+})
+
+test("a remote track the page plays through Web Audio is recorded once (through the tap), not twice", async () => {
+  const p = setup()
+  const w = p.win
+  const pc = new w.RTCPeerConnection()
+  const them = new p.Track("audio")
+  pc.addRemoteTrack(them)
+  p.toPage({ type: "start", id: "s1", includeMic: true })
+  await p.flush()
+  assert.ok(recorded(p, them), "control: a remote track is recorded directly")
+  const page = new w.AudioContext()
+  const src = page.createMediaStreamSource(new w.MediaStream([them]))
+  src.connect(page.destination)
+  assert.ok(src.out.includes(tapOf(page)))
+  assert.ok(!recorded(p, them), "the remote track is recorded twice (direct + tap)")
+  assert.ok(recorded(p, tapOf(page).stream.tracks[0]))
+  assert.equal((await status(p)).covered, 1)
+  src.disconnect(page.destination) // the page stops playing it through Web Audio
+  assert.ok(recorded(p, them), "a remote track no longer played through the tap must be recorded directly again")
+})
+
+test("the page's connect still behaves natively: return value, errors, and no tap for other targets", async () => {
+  const p = setup()
+  const w = p.win
+  const a = new w.AudioContext()
+  const b = new w.AudioContext()
+  const g = a.createGain()
+  const h = a.createGain()
+  assert.equal(g.connect(h), h, "connect must return its destination")
+  assert.throws(() => g.connect(b.createGain()), /different contexts/)
+  assert.throws(() => g.connect(b.destination), /different contexts/)
+  assert.equal((await status(p)).tapped, 0, "a failed connect to another context's speakers must not tap")
+  assert.equal(a.dest, undefined, "no tap without a speaker connection")
+  assert.throws(() => g.disconnect(b.createGain()), /not connected/)
+})
+
 test("commands posted on window (page-visible) are ignored; only the private channel drives the recorder", async () => {
   const p = createPage()
   p.load("src/page/audio-hook.js")
@@ -430,4 +528,149 @@ test("patched Map/Set prototypes never see the recorder's tracks, nodes or blobs
   }
   assert.deepEqual(leaked, [])
   assert.equal(of(p, "chunk").length, 2, "control: the recording ran")
+})
+
+// --- speaker tap fails closed: every way a page can feed the mic (or anything unknown) into a
+// speaker chain blocks the tap; what Meet does (decoded audio through its own
+// MediaStreamAudioDestinationNode, then played) is still tapped.
+async function tapRig() {
+  const p = setup()
+  const w = p.win
+  const mic = await micTrack(p)
+  const page = new w.AudioContext()
+  p.toPage({ type: "start", id: "s1", includeMic: true })
+  await p.flush()
+  const tapped = (n) => Boolean(page.dest) && n.out.includes(page.dest)
+  const speaker = () => { const out = page.createGain(); out.connect(page.destination); return out }
+  return { p, w, mic, page, tapped, speaker }
+}
+
+test("speaker tap: Meet's path (decoder -> its own MediaStreamDestination -> track -> source -> speakers) is tapped and covers the remote track", async () => {
+  const { p, w, page, tapped, speaker } = await tapRig()
+  const pc = new w.RTCPeerConnection()
+  const them = new p.Track("audio")
+  pc.addRemoteTrack(them)
+  const decodeCtx = new w.AudioContext()
+  const decoder = decodeCtx.createGain() // stands in for the decoder worklet
+  decodeCtx.createMediaStreamSource(new w.MediaStream([them])).connect(decoder) // receiver feeding it
+  const mid = decodeCtx.createMediaStreamDestination()
+  decoder.connect(mid)
+  const out = speaker()
+  page.createMediaStreamSource(new w.MediaStream([mid.stream.tracks[0]])).connect(out)
+  assert.ok(tapped(out), "Meet's playback chain must be recorded")
+  assert.ok(!recorded(p, them), "the remote track it plays is covered, not recorded twice")
+})
+
+test("speaker tap: a track we never saw made (screen/tab capture, generators) blocks the tap", async () => {
+  const { p, page, tapped, speaker, w } = await tapRig()
+  const out = speaker()
+  assert.ok(tapped(out))
+  page.createMediaStreamSource(new w.MediaStream([new p.Track("audio")])).connect(out)
+  assert.ok(!tapped(out))
+})
+
+test("speaker tap: mic through the MediaStreamAudioSourceNode / MediaStreamTrackAudioSourceNode constructors", async () => {
+  const { w, mic, page, tapped, speaker } = await tapRig()
+  const a = speaker()
+  new w.MediaStreamAudioSourceNode(page, { mediaStream: new w.MediaStream([mic]) }).connect(a)
+  assert.ok(!tapped(a), "constructor-made mic source is tapped")
+  const b = speaker()
+  new w.MediaStreamTrackAudioSourceNode(page, { mediaStreamTrack: mic }).connect(b)
+  assert.ok(!tapped(b), "constructor-made mic track source is tapped")
+  const c = speaker()
+  page.createMediaStreamTrackSource(mic).connect(c)
+  assert.ok(!tapped(c))
+  assert.throws(() => new w.MediaStreamAudioSourceNode(page, {}), /mediaStream required/, "the constructor still validates natively")
+})
+
+test("speaker tap: a getter can't show us one stream and the browser another", async () => {
+  const { p, w, mic, page, tapped, speaker } = await tapRig()
+  const pc = new w.RTCPeerConnection()
+  const them = new p.Track("audio")
+  pc.addRemoteTrack(them)
+  let reads = 0
+  const opts = { get mediaStream() { return new w.MediaStream([reads++ === 0 ? mic : them]) } }
+  const out = speaker()
+  new w.MediaStreamAudioSourceNode(page, opts).connect(out)
+  assert.equal(reads, 1, "options read exactly once")
+  assert.ok(!tapped(out))
+})
+
+test("speaker tap: mic cloned with MediaStream#clone, and a clone outliving the stopped original", async () => {
+  const { p, w, mic, page, tapped, speaker } = await tapRig()
+  const a = speaker()
+  page.createMediaStreamSource(new w.MediaStream([mic]).clone()).connect(a)
+  assert.ok(!tapped(a), "stream clone of the mic is tapped")
+  const b = speaker()
+  const c = mic.clone()
+  page.createMediaStreamSource(new w.MediaStream([c])).connect(b)
+  assert.ok(!tapped(b))
+  mic.stop()
+  p.advance(3100)
+  b.connect(page.createGain()) // any graph change re-checks too
+  assert.ok(!tapped(b), "a live mic clone became tappable once the original ended")
+})
+
+test("speaker tap: a media element source blocks the tap (it may play a mic stream)", async () => {
+  const { page, tapped, speaker } = await tapRig()
+  const out = speaker()
+  page.createMediaElementSource({}).connect(out)
+  assert.ok(!tapped(out))
+})
+
+test("speaker tap: a mic driving an AudioParam in that context blocks every tap there", async () => {
+  const { w, mic, page, tapped, speaker } = await tapRig()
+  const out = speaker()
+  const g = page.createGain()
+  page.createConstantSource().connect(g)
+  g.connect(out)
+  assert.ok(tapped(out))
+  const m = page.createMediaStreamSource(new w.MediaStream([mic]))
+  assert.equal(m.connect(g.gain), undefined, "connect(AudioParam) returns undefined natively")
+  assert.ok(!tapped(out), "mic-modulated gain still tapped")
+  m.disconnect(g.gain)
+  assert.ok(tapped(out), "control: tapped again once the mic leaves the param")
+})
+
+test("speaker tap: disconnect(output) and disconnect(node, output, input) drop only those edges", async () => {
+  const { w, mic, page, tapped, speaker } = await tapRig()
+  const split = page.createChannelSplitter(2)
+  page.createMediaStreamSource(new w.MediaStream([mic])).connect(split)
+  const other = page.createGain()
+  const out = speaker()
+  split.connect(other, 0)
+  split.connect(out, 1)
+  assert.ok(!tapped(out))
+  split.disconnect(0)
+  assert.ok(!tapped(out), "disconnect(0) dropped the still-wired output 1 edge")
+  const out2 = speaker()
+  split.connect(out2, 0, 0)
+  split.connect(out2, 1, 0)
+  split.disconnect(out2, 0, 0)
+  assert.ok(!tapped(out2), "disconnect(node, 0, 0) dropped the output 1 edge as well")
+  split.disconnect(out2, 1)
+  assert.ok(tapped(out2), "control: no mic edge left, tapped")
+})
+
+test("speaker tap: taps follow the outputs that reach the speakers", async () => {
+  const { w, mic, page, tapped } = await tapRig()
+  const split = page.createChannelSplitter(2)
+  split.connect(page.destination, 0)
+  split.connect(page.destination, 1)
+  assert.deepEqual(split.conns.filter((c) => c.to === page.dest).map((c) => c.o).sort(), [0, 1])
+  split.disconnect(page.destination, 1)
+  assert.ok(tapped(split), "a node still playing on output 0 lost its tap")
+  assert.deepEqual(split.conns.filter((c) => c.to === page.dest).map((c) => c.o), [0])
+  // Output 1 also feeds an analyser; dropping it natively must not leave a stale tap behind.
+  split.connect(page.createGain(), 1)
+  split.disconnect(1)
+  page.createMediaStreamSource(new w.MediaStream([mic])).connect(split)
+  assert.ok(!tapped(split), "stale tap edge kept recording after the mic joined")
+})
+
+test("speaker tap: the wrappers look like the natives (lengths)", async () => {
+  const { w } = await tapRig()
+  assert.equal(w.AudioNode.prototype.connect.length, 1)
+  assert.equal(w.AudioNode.prototype.disconnect.length, 0)
+  assert.equal(w.AudioContext.prototype.createMediaStreamSource.length, 1)
 })
