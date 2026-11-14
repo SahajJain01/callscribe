@@ -226,9 +226,12 @@ async function saveAgain(id) {
   await runExport(id)
 }
 
+// The tab may already be gone (closed mid-call, or cleared after it closed): Chrome rejects
+// with "No tab with id", which is fine here and must not surface as an uncaught error.
 function badge(text, tabId) {
-  chrome.action.setBadgeBackgroundColor({ color: "#d93025" })
-  chrome.action.setBadgeText({ text: text || "", ...(tabId ? { tabId } : {}) })
+  const ignore = () => {}
+  chrome.action.setBadgeBackgroundColor({ color: "#d93025" }).catch(ignore)
+  chrome.action.setBadgeText({ text: text || "", ...(tabId ? { tabId } : {}) }).catch(ignore)
 }
 
 // closed: the session is over for this tab; the tab stops sending for it (final review M-A).
