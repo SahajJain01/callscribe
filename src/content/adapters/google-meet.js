@@ -77,6 +77,29 @@
     let flowing = false // the server is streaming captions to this page
     let epoch = 0 // bumped whenever the stream restarts; utterance ids may restart with it
     let lastCaptionAt = 0
+    // After Meet turns CC off, Meet's server sometimes takes our resubscription first (still
+    // live, so it never replies) and then Meet's off, which stops the stream. Seen live: ~5 s
+    // of captions lost per CC toggle with the normal reply timeout. So for a while after an
+    // off, an unanswered request is retried after 1 s, 2 s, 4 s (a duplicate request is
+    // harmless: Meet neither replies to it nor doubles the captions).
+    let quickUntil = 0
+    const QUICK_MS = 20000
+    const replyTimeout = () => (Date.now() < quickUntil ? Math.min(1000 * 2 ** Math.max(0, tries - 1), 5000) : 5000)
+    // The server applies language requests in the order it answers them, which is not always
+    // the order they were sent. Seen live: Meet's "captions off", then our resubscription, then
+    // the reply to ours, then the reply to Meet's off. The off was applied last and stopped the
+    // stream, but our reply said live, so the feed sat frozen until the user toggled CC again.
+    // So: remember when each Meet request was sent, and when Meet's off is answered after a
+    // later-sent request was already answered, that later request was overridden: ask again.
+    // (A send counter, not a clock: ours can go out in the same millisecond as Meet's off.)
+    const meetSent = new Map() // Meet's request seq -> { off, at: send order }
+    let sends = 0 // send order of every language request seen (ours and Meet's)
+    let ourSend = 0 // send order of our pending request
+    let answeredSentAt = 0 // newest send order among answered requests
+    let offAt = 0 // Meet's "captions off" sent and not yet answered (see the captions handler)
+    let meetOnOrder = 0 // send order of Meet's latest CC request in our language
+    let ourAnsweredOrder = 0 // send order of our latest answered request
+    let channel = 0 // bumped on every dc-open/dc-close: timers from an older channel do nothing
 
     function request() {
       // Out of tries with no reply (e.g. a code Meet doesn't take): stop holding back captions
@@ -85,6 +108,7 @@
       if (!want || !open || flowing || pending || tries >= 5) return
       pending = ++seq
       sentAt = Date.now()
+      ourSend = ++sends
       tries++
       asked = wanted()
       const buf = P.encodeLanguage(pending, asked).buffer
@@ -114,11 +138,17 @@
         if (m.label !== "captions_v2") return
         if (m.type === "dc-open") {
           open = true
+          channel++
+          offAt = 0
+          quickUntil = 0
           stopped()
           tries = 0
           request()
         } else if (m.type === "dc-close") {
           open = false
+          channel++
+          offAt = 0
+          quickUntil = 0
           stopped()
         } else if (m.type === "dc-sent") {
           if (!m.ok) pending = 0
@@ -127,10 +157,13 @@
           if (m.dir === "out") {
             const d = P.decodeOutgoing(bytes)
             if (!d || d.kind !== "language" || d.seq >= OWN_SEQ) return
+            meetSent.set(d.seq, { off: !d.lang, at: ++sends })
+            if (meetSent.size > 50) meetSent.delete(meetSent.keys().next().value)
             if (d.lang) {
               // A new subscription, even while ours flows: its utterance ids may start again (I4).
               epoch++
               if (sameLang(d.lang, wanted())) {
+                meetOnOrder = sends
                 flowing = true
                 switching = false // the live subscription is in our language now (review M2)
               } else {
@@ -145,7 +178,19 @@
               // Meet turned CC off, which stops the stream for this page too: ask again.
               stopped()
               tries = 0
-              setTimeout(request, 300)
+              quickUntil = Date.now() + QUICK_MS
+              offAt = Date.now()
+              const offOrder = sends
+              const offChannel = channel
+              setTimeout(() => {
+                if (channel !== offChannel) return // the channel closed or reopened since
+                // Unless Meet turned CC back on since, or a request of ours sent after the off
+                // was answered (either subscription is then live), a "live" feed since the off
+                // can only come from leftover captions, which also trail the server's reply to
+                // the off (seen live): ask regardless.
+                if (meetOnOrder < offOrder && ourAnsweredOrder < offOrder) flowing = false
+                request()
+              }, 300)
             }
           } else {
             const d = P.decodeIncoming(bytes)
@@ -156,6 +201,20 @@
               epoch++
               flowing = true
               switching = false
+              answeredSentAt = Math.max(answeredSentAt, ourSend)
+              ourAnsweredOrder = ourSend
+            } else if (d.kind === "reply" && meetSent.has(d.seq)) {
+              const req = meetSent.get(d.seq)
+              meetSent.delete(d.seq)
+              if (req.off) offAt = 0 // the server has applied it
+              if (req.off && answeredSentAt > req.at) {
+                // Meet's off was applied after a request sent later (see meetSent above).
+                stopped()
+                tries = 0
+                quickUntil = Date.now() + QUICK_MS
+                request()
+              }
+              answeredSentAt = Math.max(answeredSentAt, req.at)
             } else if (d.kind === "captions") {
               lastCaptionAt = m.t
               const lang = wanted()
@@ -164,7 +223,11 @@
                 // Captions we keep prove the stream is live, even if our request was never
                 // answered (Meet doesn't answer one made while a subscription is already live).
                 // Without this, every silence over 30 s looked like a dead feed and forced CC on.
-                if (!flowing && (!switching || (u.lang && sameLang(u.lang, lang)))) {
+                // Not between Meet's "captions off" and the server's reply to it: captions then
+                // were already on their way, and the stream is about to stop (seen live: one
+                // marked the feed live, our resubscription was skipped, and the feed froze).
+                const offInFlight = offAt && Date.now() - offAt < 5000
+                if (!flowing && !offInFlight && (!switching || (u.lang && sameLang(u.lang, lang)))) {
                   flowing = true
                   switching = false
                   pending = 0
@@ -194,7 +257,7 @@
         request()
       },
       tick() {
-        if (pending && Date.now() - sentAt > 5000) pending = 0 // no reply: try again
+        if (pending && Date.now() - sentAt >= replyTimeout()) pending = 0 // no reply: try again
         request()
       },
       active: () => flowing || Date.now() - lastCaptionAt < 30000,

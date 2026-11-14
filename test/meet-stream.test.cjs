@@ -120,6 +120,156 @@ test("language: Meet turning CC off is answered in the chosen language", async (
   assert.deepEqual(requests().map((r) => r.lang), ["vi-VN", "vi-VN"])
 })
 
+test("CC turned off in Meet: an unanswered resubscription is retried within seconds, not after 5 s (feed gap when toggling CC)", (t) => {
+  // Live on Meet: right after Meet's own "captions off", the server can take our request first
+  // (still live, so no reply) and then Meet's off, which stops the stream. Waiting the normal
+  // 5 s reply timeout lost ~5 s of captions per CC toggle (17 s in a real call).
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 })
+  const { st, msg, requests, replyLast } = withLanguage("en-US")
+  msg("out", P.encodeLanguage(6, "").buffer) // the user turned CC off in Meet
+  t.mock.timers.tick(300)
+  assert.equal(requests().length, 2, "resubscribed right after Meet's off")
+  t.mock.timers.tick(1000)
+  st.tick()
+  assert.equal(requests().length, 3, "no reply after 1 s: asked again")
+  t.mock.timers.tick(2000)
+  st.tick()
+  assert.equal(requests().length, 4, "still no reply: asked again, backing off")
+  replyLast()
+  t.mock.timers.tick(10000)
+  st.tick()
+  assert.equal(requests().length, 4, "answered: no more requests")
+  assert.ok(st.active())
+})
+
+test("CC off answered AFTER our resubscription (server took ours first): we ask again at once instead of staying frozen", (t) => {
+  // Seen live: OUT meet "" seq 7, OUT ours seq 100004, IN reply 100004, IN reply 7. The off was
+  // applied last, so the stream stopped although our request had been answered; the feed then
+  // looked live with nothing coming, until the user toggled CC again (a 37 s freeze in a test).
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 })
+  const { st, msg, requests } = withLanguage("en-US")
+  msg("out", P.encodeLanguage(7, "").buffer)
+  t.mock.timers.tick(300)
+  const ours = requests().at(-1)
+  assert.equal(requests().length, 2)
+  msg("in", reply(ours.seq)) // ours answered first...
+  msg("in", reply(7)) // ...then Meet's off: it overrode ours
+  assert.equal(requests().length, 3, "the overridden subscription must be renewed")
+  msg("in", reply(requests().at(-1).seq))
+  t.mock.timers.tick(10000)
+  st.tick()
+  assert.equal(requests().length, 3)
+})
+
+test("CC off answered BEFORE our resubscription (normal order): no extra request", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 })
+  const { st, msg, requests } = withLanguage("en-US")
+  msg("out", P.encodeLanguage(7, "").buffer)
+  msg("in", reply(7))
+  t.mock.timers.tick(300)
+  assert.equal(requests().length, 2)
+  msg("in", reply(requests().at(-1).seq))
+  t.mock.timers.tick(10000)
+  st.tick()
+  assert.equal(requests().length, 2)
+})
+
+test("CC off then on again quickly, replies in order: Meet's own subscription stands, nothing extra", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 })
+  const { st, msg, requests } = withLanguage("en-US")
+  msg("out", P.encodeLanguage(7, "").buffer)
+  msg("out", P.encodeLanguage(8, "en-US").buffer)
+  msg("in", reply(7))
+  msg("in", reply(8))
+  t.mock.timers.tick(10000)
+  st.tick()
+  assert.equal(requests().length, 1, "Meet's CC request in our language is live: no request of ours needed")
+})
+
+test("CC off then captions arrive (our request was taken without a reply): no further retries", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 })
+  const { st, msg, got, requests } = withLanguage("en-US")
+  msg("out", P.encodeLanguage(6, "").buffer)
+  msg("in", reply(6)) // the server applied Meet's off
+  t.mock.timers.tick(300)
+  msg("in", tagged(1, 1, "still talking", "en-US", false))
+  t.mock.timers.tick(8000)
+  st.tick()
+  assert.equal(requests().length, 2)
+  assert.deepEqual(got, ["still talking"])
+})
+
+test("captions still in flight when Meet turns CC off don't count as a live feed (the freeze after the last CC off)", (t) => {
+  // Seen live (twice, final toggle = off): OUT meet "", then a caption that was already on its
+  // way, which marked the feed live, so our resubscription 300 ms later was skipped; the server
+  // then applied the off and nothing came for the rest of the test (37 s).
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 })
+  const { st, msg, got, requests } = withLanguage("en-US")
+  msg("out", P.encodeLanguage(9, "").buffer)
+  msg("in", tagged(1, 1, "in flight", "en-US", false))
+  t.mock.timers.tick(300)
+  assert.equal(requests().length, 2, "the resubscription was skipped because of an in-flight caption")
+  assert.deepEqual(got, ["in flight"], "the in-flight caption itself is still kept")
+  msg("in", reply(9))
+  msg("in", reply(requests().at(-1).seq))
+  t.mock.timers.tick(10000)
+  st.tick()
+  assert.equal(requests().length, 2)
+})
+
+test("a leftover caption arriving just AFTER the reply to Meet's off still doesn't skip our resubscription", (t) => {
+  // Seen live: OUT meet "" 66.0, IN reply 66.1, IN caption 66.1, then nothing: no request of ours.
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 })
+  const { msg, requests } = withLanguage("en-US")
+  msg("out", P.encodeLanguage(11, "").buffer)
+  msg("in", reply(11))
+  msg("in", tagged(1, 1, "leftover", "en-US", false))
+  t.mock.timers.tick(300)
+  assert.equal(requests().length, 2, "no resubscription after Meet's CC off")
+})
+
+test("Meet turning CC back on before our resubscription goes out: Meet's subscription stands", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 })
+  const { msg, requests } = withLanguage("en-US")
+  msg("out", P.encodeLanguage(11, "").buffer)
+  msg("out", P.encodeLanguage(12, "en-US").buffer)
+  t.mock.timers.tick(300)
+  assert.equal(requests().length, 1)
+})
+
+test("CC off: our request answered inside the 300 ms window stands (no retries, feed stays active)", (t) => {
+  // Review A1: a heartbeat tick inside the window sent ours, it was answered, and the timer
+  // then marked the live feed dead: 5 unanswered requests, active() false after 30 s of quiet,
+  // and main.js would turn CC back on against the user's choice.
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 })
+  const { st, msg, requests } = withLanguage("en-US")
+  msg("out", P.encodeLanguage(7, "").buffer)
+  t.mock.timers.tick(100)
+  st.tick()
+  msg("in", reply(7))
+  msg("in", reply(requests().at(-1).seq))
+  const n = requests().length
+  t.mock.timers.tick(200)
+  for (let i = 0; i < 40; i++) { t.mock.timers.tick(1000); st.tick() }
+  assert.equal(requests().length, n, "no requests after ours was answered")
+  assert.equal(st.active(), true)
+})
+
+test("CC off then the channel reopens within 300 ms: the old timer does nothing", (t) => {
+  // Review A2.
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 })
+  const { st, msg, requests } = withLanguage("en-US")
+  const handle = (m) => st.handle(m)
+  msg("out", P.encodeLanguage(7, "").buffer)
+  handle({ label: "captions_v2", type: "dc-close" })
+  handle({ label: "captions_v2", type: "dc-open" })
+  msg("in", reply(requests().at(-1).seq))
+  const n = requests().length
+  for (let i = 0; i < 20; i++) { t.mock.timers.tick(1000); st.tick() }
+  assert.equal(requests().length, n)
+  assert.equal(st.active(), true)
+})
+
 test("language: Meet re-asking repeatedly still respects the retry limit", () => {
   const { msg, requests } = withLanguage("vi-VN")
   for (let i = 0; i < 20; i++) msg("out", P.encodeLanguage(10 + i, "en-US").buffer)
