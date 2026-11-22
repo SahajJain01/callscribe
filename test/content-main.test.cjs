@@ -83,6 +83,27 @@ test("includeMic changes mid-call reconfigure the recorder and the overlay follo
   assert.deepEqual(c.ofType(c.toPage, "config").map((m) => [m.id, m.includeMic]), [[id, false], [id, true]])
 })
 
+// LC-4: audio turned on mid-call starts its file late; the worker needs to know when.
+test("audio-started carries the time the recorder started", async () => {
+  const { c, id } = await joined({ settings: { recordAudio: false } })
+  c.advance(12 * 60 * 1000)
+  await c.setSettings({ recordAudio: true })
+  assert.deepEqual(c.ofType(c.toPage, "start").map((m) => m.id), [id])
+  c.advance(300)
+  const at = c.now
+  c.fromPage({ type: "started", id, mime: "audio/webm;codecs=opus" })
+  await c.flush()
+  const msgs = c.ofType(c.sent, "audio-started")
+  assert.equal(msgs.length, 1)
+  assert.equal(msgs[0].id, id)
+  assert.equal(msgs[0].at, at, "audio-started doesn't say when the recorder started")
+  assert.equal(msgs[0].detail.mime, "audio/webm;codecs=opus")
+  // Only 'started' carries it: an error or log line says nothing about the file's start.
+  c.fromPage({ type: "log", id, message: "attach failed" })
+  await c.flush()
+  assert.equal(c.ofType(c.sent, "audio-log")[0].at, undefined)
+})
+
 test("late chunks of an ended session are still saved; chunks for other ids are dropped", async () => {
   const { c, id } = await joined()
   c.fromPage({ type: "started", id })

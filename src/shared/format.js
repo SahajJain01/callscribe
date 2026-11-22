@@ -107,7 +107,10 @@ export function formatTranscript(session, opts = {}) {
   if (session.audio && session.audio.chunks) {
     const ext = /ogg/.test(session.audio.mime || "") ? "ogg" : "webm"
     const file = opts.audioFile === undefined ? `${fileBase(session)}.${ext}` : opts.audioFile
-    lines.push(file ? `- Audio backup: ${inline(file)} (timestamps below match it)` : "- Audio backup: not saved")
+    // A recorder started after the call did (audio turned on mid-call) makes a file that starts late.
+    const offset = Number.isFinite(session.audio.startedAt) ? session.audio.startedAt - start : 0
+    const where = offset < 2000 ? "timestamps below match it" : `starts ${clock(offset)} into the call: subtract that from the times below`
+    lines.push(file ? `- Audio backup: ${inline(file)} (${where})` : "- Audio backup: not saved")
   }
   if (session.url) lines.push(`- Link: ${link(session.url)}`)
   if (ts.some((t) => t.estimated)) lines.push("- Times marked ~ are estimates: those captions reached the page in a batch, not live.")

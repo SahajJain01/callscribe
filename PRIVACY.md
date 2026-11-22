@@ -36,7 +36,8 @@ It does not read any other websites, your browsing history, emails, messages, or
 ## Your control
 
 - You can turn audio recording, microphone recording, and automatic saving on or off in the
-  extension's popup.
+  extension's popup. Audio switched off during a call leaves silence in the audio file for
+  that span: nothing is recorded while it is off.
 - The popup lists every call stored in the browser, and you can delete any of them there.
   Uninstalling the extension deletes everything it stored inside the browser. Files already
   saved to your Downloads folder are ordinary files that you manage yourself.

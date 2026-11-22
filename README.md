@@ -15,6 +15,12 @@ When a call ends, two files land in `Downloads/CallScribe/`:
 The audio is WebM, or Ogg (`.ogg`) in a browser that can't record WebM. The last part of the
 name is a short call id, so two calls never share a file name.
 
+The audio file covers the call from the moment its recorder started. Switching "Record audio
+backup" off mid-call leaves silence in the file for that span (nothing is recorded while it's
+off), so the transcript's times keep matching the file. If audio was turned on after the call
+began, the file starts then, and the transcript header says how far into the call (e.g.
+`starts 00:12:00 into the call: subtract that from the times below`).
+
 ## Install
 
 Chrome Web Store: https://chromewebstore.google.com/detail/okggaiddahaifnjapedjahhgegbhabba (live once Google's review finishes).

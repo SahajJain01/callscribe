@@ -326,6 +326,13 @@ async function handle(msg, sender) {
         const detail = {}
         for (const [k, v] of Object.entries(msg.detail || {})) if (k !== "__callscribe" && (typeof v === "string" || typeof v === "number")) detail[k] = String(v).slice(0, 300)
         s.audioLog = (s.audioLog || []).concat({ t: Date.now(), ...detail }).slice(-20)
+        // Where the audio file starts (the transcript header gives it when the recorder started
+        // late): set once per session, within [session start, now]; no usable time: now.
+        if (msg.type === "audio-started" && !(s.audio && Number.isFinite(s.audio.startedAt))) {
+          const now = Date.now()
+          const at = Number.isFinite(msg.at) ? Math.min(now, Math.max(s.startedAt, msg.at)) : now
+          s.audio = { ...(s.audio || { chunks: 0, bytes: 0 }), startedAt: at }
+        }
       })
     case "session-end": {
       const s = await db.getSession(msg.id)

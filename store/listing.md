@@ -32,6 +32,7 @@ PRIVATE BY DESIGN
 
 NOTES
 • Transcripts come from the platform's own live captions. In Slack they only cover the time captions were on. The audio backup covers everything.
+• Switching audio off during a call records silence for that time (nothing is captured), so transcript times keep matching the audio file. Audio turned on mid-call starts the file then, and the transcript says how far into the call.
 • Slack huddles must be in the Slack web app, not the desktop app.
 • Recording calls may need everyone's consent where you live. Please tell people you're recording.
 

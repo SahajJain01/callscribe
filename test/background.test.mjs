@@ -74,6 +74,55 @@ test("the last session of a tab ending clears the badge", async () => {
   for (const tab of [5, 6, 7]) assert.equal(lastBadge(bg, tab), "", `tab ${tab}: ${JSON.stringify(bg.badgeTexts(tab))}`)
 })
 
+// LC-4: a recorder started after the call did (audio turned on mid-call) makes a file that
+// starts that late; the worker keeps when, once, and the transcript header says so.
+test("the worker stores the recorder's start once, within the session", async () => {
+  const reads = []
+  const bg = await loadBackground({
+    tabs: new Map([[5, () => ({ session: null })]]),
+    // The fake offscreen document: which of the session's chunks the audio export would read.
+    offscreen: (msg, { store }) => {
+      if (msg.type === "make-url") reads.push([...store.chunks.values()].filter((c) => c.session === msg.id).map((c) => c.seq))
+      return { url: "blob:x/" + msg.id, mime: "audio/webm" }
+    },
+  })
+  const t0 = Date.now() - 20 * MIN
+  const id = "google-meet-late-a1111"
+  await bg.send(startMsg(id, t0), bg.fromTab(5))
+  const started = (at) => bg.send({ type: "audio-started", id, at, detail: { type: "started", id, mime: "audio/webm" } }, bg.fromTab(5))
+  assert.deepEqual(await started(t0 + 12 * MIN), { ok: true })
+  assert.equal(bg.store.sessions.get(id).audio.startedAt, t0 + 12 * MIN)
+  // A second start for the session (the recorder restarted after an error) doesn't move it.
+  assert.deepEqual(await started(t0 + 15 * MIN), { ok: true })
+  assert.equal(bg.store.sessions.get(id).audio.startedAt, t0 + 12 * MIN, "a second audio-started moved the file's start")
+  assert.equal(bg.store.sessions.get(id).audioLog.length, 2, "control: both starts are logged")
+
+  // Clamped to the session: not before it started, not in the future; no usable time: now.
+  const cases = [["google-meet-early-b2222", t0 - 5 * MIN, () => t0], ["google-meet-ahead-c3333", Date.now() + 60 * MIN, (now) => now],
+    ["google-meet-nan-d4444", "soon", (now) => now], ["google-meet-none-e5555", undefined, (now) => now], ["google-meet-inf-f6666", Infinity, (now) => now]]
+  for (const [sid, at, want] of cases) {
+    await bg.send(startMsg(sid, t0), bg.fromTab(5))
+    const before = Date.now()
+    assert.deepEqual(await bg.send({ type: "audio-started", id: sid, at, detail: {} }, bg.fromTab(5)), { ok: true })
+    const got = bg.store.sessions.get(sid).audio.startedAt
+    if (want(0) === t0) assert.equal(got, t0, `${sid}: ${got - t0} ms from the session start`)
+    else assert.ok(got >= before && got <= Date.now(), `${sid}: ${got} not now (${before})`)
+  }
+  // Another tab can't set it.
+  const other = "google-meet-other-g7777"
+  await bg.send(startMsg(other, t0), bg.fromTab(5))
+  assert.equal((await bg.send({ type: "audio-started", id: other, at: t0 + MIN, detail: {} }, bg.fromTab(6))).error !== undefined, true)
+  assert.equal(bg.store.sessions.get(other).audio.startedAt, undefined)
+
+  // The exported transcript says where the file starts.
+  assert.deepEqual(await bg.send({ type: "audio-chunk", id, seq: 0, mime: "audio/webm", b64: Buffer.from([1, 2, 3]).toString("base64") }, bg.fromTab(5)), { ok: true })
+  assert.deepEqual(await bg.send({ type: "session-end", id, reason: "left", at: Date.now() }, bg.fromTab(5)), { ok: true })
+  assert.deepEqual(reads, [[0]], "control: the audio export read the session's chunk")
+  const md = bg.log.downloads.find((d) => d.filename.endsWith(".md"))
+  const text = Buffer.from(md.url.split("base64,")[1], "base64").toString("utf8")
+  assert.match(text, /^- Audio backup: .+\.webm \(starts 00:12:00 into the call: subtract that from the times below\)$/m)
+})
+
 test("a session-update followed at once by session-end (page closing) is stored before the session is ended (LC-2)", async () => {
   const bg = await loadBackground({ tabs: new Map([[5, () => ({ session: null })]]) })
   const id = "google-meet-zzz-z9999"

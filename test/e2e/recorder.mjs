@@ -2,6 +2,9 @@
 //  1. Settings changed mid-call (lifecycle F1 / runtime C1): audio on -> off -> hang up -> on ->
 //     second call in the same tab. The first call's audio must stop growing once it ended, and
 //     the second call must record into its own session.
+//  1b. Audio off for ~6 s mid-call, then on (lifecycle LC-4): the saved file is as long as the
+//     recorder ran and is silent (volumedetect) over the off span, with the tone around it, so
+//     transcript times keep matching it. Needs ffmpeg on PATH (else those checks print SKIP).
 //  2. Extension reloaded mid-call (runtime I1 / lifecycle F7), in a hidden tab: the orphaned
 //     content script stops the MAIN-world recorder and render keepalive, shows the reload
 //     warning in the pill, and never throws "Extension context invalidated".
@@ -106,6 +109,85 @@ async function waitFor(fn, ms, step = 500) {
   check(c3 === c1, `nothing of the second call went into the first one (chunks ${c1} -> ${c3})`)
   await tab.ev("window.__leave()")
   await sleep(8000)
+}
+
+// ---------- 1b. audio off for ~6 s mid-call, then on (LC-4): the file keeps the call's timeline
+// (silence for the off span, not a gap), so transcript times keep matching it.
+{
+  console.log("-- audio off mid-call records silence, not a gap")
+  const row = (sid) => swEval(`new Promise((r) => { const q = indexedDB.open("callscribe"); q.onsuccess = () => { const d = q.result; const g = d.transaction("sessions").objectStore("sessions").get(${JSON.stringify(sid)}); g.onsuccess = () => { d.close(); const s = g.result; r(s && { startedAt: s.startedAt, endedAt: s.endedAt || 0, audioStartedAt: s.audio && s.audio.startedAt, chunks: s.audio ? s.audio.chunks : 0, exportState: s.export && s.export.state, base: s.export && s.export.base }) } }; q.onerror = () => r(null) })`)
+  const files = (dir = downloads) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : [path.join(dir, e.name)]))
+  const filesBefore = new Set(files())
+  await setSetting({ recordAudio: true, includeMic: true })
+  const tab = await openTab("https://app.slack.com/client/T000/C000?manual")
+  const before = (await sessions()).map((s) => s.id)
+  await tab.ev("window.__join()")
+  const live = await waitFor(async () => (await sessions()).find((s) => !before.includes(s.id) && s.chunks >= 1), 15000)
+  check(Boolean(live), "call is recording (a steady 440 Hz tone from the remote side; your mic is muted)")
+  await sleep(2000)
+  const offAt = Date.now()
+  await setSetting({ recordAudio: false })
+  await sleep(6000)
+  const onAt = Date.now()
+  await setSetting({ recordAudio: true })
+  await sleep(7000)
+  await tab.ev("window.__leave()")
+  // The recorder runs until the call is seen gone (end grace): note when it stopped.
+  const recorderStates = async () => {
+    const proto = (await send("Runtime.evaluate", { expression: "MediaRecorder.prototype" }, tab.sessionId)).result.result.objectId
+    const { result } = await send("Runtime.queryObjects", { prototypeObjectId: proto }, tab.sessionId)
+    const r = await send("Runtime.callFunctionOn", { objectId: result.objects.objectId, functionDeclaration: "function () { return this.map((r) => r.state) }", returnByValue: true }, tab.sessionId)
+    await send("Runtime.releaseObjectGroup", { objectGroup: "" }, tab.sessionId).catch(() => {})
+    return r.result.result.value
+  }
+  const stopped = await waitFor(async () => { const st = await recorderStates(); return st.length > 0 && st.every((s) => s === "inactive") }, 15000, 200)
+  const stopAt = Date.now()
+  check(Boolean(stopped), "the recorder stopped after the call was left")
+  const done = live && await waitFor(async () => { const r = await row(live.id); return r && r.exportState === "done" && r }, 30000)
+  check(Boolean(done), `the call was exported (${JSON.stringify(done)})`)
+  const mine = (ext) => files().filter((f) => !filesBefore.has(f) && done && path.basename(f).startsWith(done.base) && f.endsWith(ext))
+  const webm = mine(".webm")
+  const md = mine(".md")
+  check(webm.length === 1 && md.length === 1, `one .webm and one .md saved (${JSON.stringify([...webm, ...md].map((f) => path.basename(f)))})`)
+  if (done && webm.length === 1) {
+    const stored = done.audioStartedAt
+    check(Number.isFinite(stored) && stored - done.startedAt >= 0 && stored - done.startedAt < 2000, `the recorder's start is stored, with the call (${stored - done.startedAt} ms in)`)
+    // Where the file starts on the session clock (the session's start if none was stored).
+    const a0 = Number.isFinite(stored) ? stored : done.startedAt
+    const header = md.length ? fs.readFileSync(md[0], "utf8").split("\n").find((l) => l.startsWith("- Audio backup")) : ""
+    check(/\(timestamps below match it\)$/.test(header || ""), `transcript header: ${header}`)
+    let ffmpeg = true
+    try { execFileSync("ffmpeg", ["-version"], { stdio: "ignore" }) } catch { ffmpeg = false }
+    if (!ffmpeg) {
+      console.log("SKIP file duration and volumedetect checks: ffmpeg is not on PATH")
+    } else {
+      const f = webm[0]
+      // A Chrome webm has no duration in its header: decode it all to measure.
+      const decoded = execFileSync("sh", ["-c", `ffmpeg -hide_banner -i "${f}" -f null - 2>&1 | tr '\\r' '\\n' | grep -o "time=[0-9:.]*" | tail -1`]).toString()
+      const hms = (decoded.match(/time=(\d+):(\d+):([\d.]+)/) || []).slice(1).map(Number)
+      const fileDur = hms.length ? hms[0] * 3600 + hms[1] * 60 + hms[2] : NaN
+      const ranFor = (stopAt - a0) / 1000
+      const sessionDur = (done.endedAt - done.startedAt) / 1000
+      console.log(`  file ${fileDur.toFixed(2)} s; recorder ran ${ranFor.toFixed(2)} s by the session clock (start stored -> seen stopped); session ${sessionDur.toFixed(2)} s (endedAt - startedAt; the recorder also runs through the ${(ranFor - sessionDur).toFixed(2)} s end grace)`)
+      check(Math.abs(fileDur - ranFor) < 2, `the file is as long as the recorder ran, audio-off span included (${fileDur.toFixed(2)} s vs ${ranFor.toFixed(2)} s)`)
+      // NaN when the span holds no audio (e.g. past the end of a file that is too short).
+      const meanOf = (from, to) => {
+        let out = ""
+        try { out = execFileSync("sh", ["-c", `ffmpeg -hide_banner -i "${f}" -af "atrim=start=${from.toFixed(3)}:end=${to.toFixed(3)},volumedetect" -f null - 2>&1 | grep mean_volume`]).toString() } catch {}
+        const m = out.match(/mean_volume: (-?[\d.]+|-inf)/)
+        return m ? (m[1] === "-inf" ? -Infinity : Number(m[1])) : NaN
+      }
+      const off = (offAt - a0) / 1000
+      const on = (onAt - a0) / 1000
+      const spans = { before: [off - 4, off - 0.5], muted: [off + 1, on - 1], after: [on + 1.5, on + 5] }
+      const mean = {}
+      for (const [k, [a, b]] of Object.entries(spans)) mean[k] = meanOf(a, b)
+      console.log(`  audio off at ${off.toFixed(2)} s, on at ${on.toFixed(2)} s into the file; mean volume ${Object.entries(spans).map(([k, [a, b]]) => `${k} [${a.toFixed(1)}, ${b.toFixed(1)}] ${mean[k]} dB`).join(", ")}`)
+      check(mean.muted < -60, `the audio-off span is silent (${mean.muted} dB)`)
+      check(mean.before > -40 && mean.after > -40, `the spans around it are not (${mean.before} dB before, ${mean.after} dB after)`)
+    }
+  }
+  await sleep(1000)
 }
 
 // ---------- 2. extension reloaded mid-call in a hidden tab

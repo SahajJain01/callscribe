@@ -27,7 +27,9 @@ async function status(p) {
 // receiver tracks stay silent)
 const recCtx = (p) => p.contexts.find((c) => c.dest && c.dest.out.length === 0 && p.recorders.some((r) => r.stream === c.dest.stream))
 const tapOf = (pageCtx) => pageCtx.dest // the hook's MediaStreamAudioDestinationNode in the page's context
-const recorded = (p, track) => { const c = recCtx(p); return Boolean(c && c.sources.some((n) => n.track === track && !n.disconnected && n.out.includes(c.dest))) }
+// The recording's mix: the gain every source goes through (the mic via its gate) into the recorder.
+const mixOf = (c) => c.gains.find((g) => g.out.includes(c.dest))
+const recorded = (p, track) => { const c = recCtx(p); const mix = c && mixOf(c); return Boolean(mix && c.sources.some((n) => n.track === track && !n.disconnected && n.out.includes(mix))) }
 
 test("audio the page plays through Web Audio is recorded through a tap on its speaker output", async () => {
   const p = setup()
@@ -256,15 +258,71 @@ test("pause and resume apply to the owning session only", async () => {
   const p = setup()
   p.toPage({ type: "start", id: "s1", includeMic: true })
   await p.flush()
+  const mix = mixOf(p.contexts[0])
   p.toPage({ type: "pause", id: "nope" })
   await p.flush()
-  assert.equal(p.recorders[0].state, "recording")
+  assert.equal(mix.gain._v, 1, "a pause for another id muted the mix")
+  assert.equal((await status(p)).paused, false)
   p.toPage({ type: "pause", id: "s1" })
   await p.flush()
-  assert.equal(p.recorders[0].state, "paused")
+  assert.equal(mix.gain._v, 0)
+  assert.equal(p.recorders[0].state, "recording")
   p.toPage({ type: "resume", id: "s1" })
   await p.flush()
+  assert.equal(mix.gain._v, 1)
   assert.equal(p.recorders[0].state, "recording")
+})
+
+// LC-4: audio switched off mid-call records silence for that span (the file keeps the call's
+// timeline) instead of pausing the recorder (Chrome leaves a paused span out of the file).
+test("audio off mid-call mutes the mix and keeps the recorder running", async () => {
+  const p = setup()
+  const pc = new p.win.RTCPeerConnection()
+  const them = new p.Track("audio")
+  pc.addRemoteTrack(them)
+  p.toPage({ type: "start", id: "s1", includeMic: true })
+  await p.flush()
+  const ctx = p.contexts[0]
+  const mix = mixOf(ctx)
+  assert.ok(mix, "no mix gain between the sources and the recording")
+  assert.equal(mix.gain._v, 1)
+  assert.ok(ctx.sources.find((n) => n.track === them).out.includes(mix), "remote audio bypasses the mix")
+  p.toPage({ type: "pause", id: "s1" })
+  await p.flush()
+  assert.equal(p.recorders[0].state, "recording", "the recorder was paused")
+  assert.equal(mix.gain._v, 0, "the mix isn't muted")
+  assert.deepEqual(of(p, "paused").map((m) => m.id), ["s1"])
+  assert.equal((await status(p)).paused, true)
+  // A participant joining while audio is off is silent too: it goes into the mix, not the recording.
+  const late = new p.Track("audio")
+  pc.addRemoteTrack(late)
+  const lateNode = ctx.sources.find((n) => n.track === late)
+  assert.ok(lateNode && lateNode.out.includes(mix) && !lateNode.out.includes(ctx.dest), "a track attached while muted reaches the recording")
+  p.recorders[0].emit(new Uint8Array([3]))
+  await p.flush()
+  assert.deepEqual(of(p, "chunk").map((c) => [...new Uint8Array(c.buf)]), [[3]], "chunks stopped while audio is off")
+  p.toPage({ type: "resume", id: "s1" })
+  await p.flush()
+  assert.equal(mix.gain._v, 1)
+  assert.equal(p.recorders[0].state, "recording")
+  assert.deepEqual(of(p, "resumed").map((m) => m.id), ["s1"])
+  assert.equal((await status(p)).paused, false)
+})
+
+test("the mic stays silent after audio comes back while muted", async () => {
+  const p = setup()
+  const t = await micTrack(p)
+  p.toPage({ type: "start", id: "s1", includeMic: true })
+  p.toPage({ type: "mic", on: false })
+  p.toPage({ type: "pause", id: "s1" })
+  p.toPage({ type: "resume", id: "s1" })
+  await p.flush()
+  const ctx = p.contexts[0]
+  const micGain = ctx.gains[0]
+  assert.deepEqual(ctx.sources.find((n) => n.track === t).out, [micGain], "control: the mic goes through its gate")
+  assert.equal(mixOf(ctx).gain._v, 1, "control: audio is back on")
+  assert.equal(micGain.gain._v, 0, "audio back on opened the mic gate")
+  assert.equal((await status(p)).micGain, 0)
 })
 
 test("turning mic recording off mid-call detaches the mic; on again re-attaches it", async () => {

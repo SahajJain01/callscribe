@@ -10,9 +10,10 @@
 //   bg.db.store.sessions                   // the rows
 //
 // opts.tabs: Map tabId -> () => tab-status reply (a tab missing from it doesn't exist).
-// opts.settings: stored settings. opts.offscreen(msg), opts.beforeDownload(o),
+// opts.settings: stored settings. opts.offscreen(msg, { store, db }), opts.beforeDownload(o),
 // opts.finishDownload(item, done(state, error)): override the fake offscreen document and
-// downloads (by default every download completes 5 ms after it starts).
+// downloads (by default every download completes 5 ms after it starts). The offscreen hook gets
+// this worker's db (and its store), e.g. to see which chunks an export reads.
 import { registerHooks } from "node:module"
 import { readFileSync } from "node:fs"
 
@@ -68,7 +69,7 @@ export async function loadBackground(opts = {}) {
       async sendMessage(msg) {
         log.offscreen.push(msg)
         if (msg.target !== "offscreen") return undefined
-        if (opts.offscreen) return opts.offscreen(msg)
+        if (opts.offscreen) return opts.offscreen(msg, { store: db.store, db })
         return { url: "blob:x/" + msg.id, mime: "audio/webm" }
       },
     },

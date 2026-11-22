@@ -7,7 +7,10 @@
 // The recorder belongs to one session id at a time:
 //   start {id, includeMic}  starts a recorder for id; if another id still owns one, that one
 //                           is stopped first (it posts its last chunk and 'stopped')
-//   pause/resume {id}       pause or resume the recorder of id (audio switched off/on mid-call)
+//   pause/resume {id}       audio switched off/on mid-call for id: the mix is muted (gain 0 at once)
+//                           or unmuted. The recorder keeps running, so the file holds silence for
+//                           that span and keeps the call's timeline (MediaRecorder.pause would
+//                           leave the span out and shift every later transcript time).
 //   config {id, includeMic} attach or detach your mic mid-call
 //   stop {id}               stop the recorder of id; 'stopped' {id} follows its last chunk.
 //                           For an id with no recorder, 'stopped' is posted straight away.
@@ -115,7 +118,6 @@
   const isTypeSupported = NativeMediaRecorder && NativeMediaRecorder.isTypeSupported
   const R = {
     start: member(NativeMediaRecorder, "start"), stop: member(NativeMediaRecorder, "stop"),
-    pause: member(NativeMediaRecorder, "pause"), resume: member(NativeMediaRecorder, "resume"),
     state: member(NativeMediaRecorder, "state", "get"),
   }
   const blobDataOf = member(window.BlobEvent, "data", "get")
@@ -158,7 +160,7 @@
   const pageTrackSource = member(NativeAudioContext, "createMediaStreamTrackSource")
   const trackClone = member(window.MediaStreamTrack, "clone")
   // Everything the recorder needs. If any of it is missing, starting reports an error instead.
-  const canRecord = !!(NativeMediaRecorder && isTypeSupported && R.start && R.stop && R.pause && R.resume && R.state &&
+  const canRecord = !!(NativeMediaRecorder && isTypeSupported && R.start && R.stop && R.state &&
     blobDataOf && blobSize && NativeFileReader && readAsArrayBuffer && readerResult && NativeAudioContext &&
     A.source && A.dest && A.constant && A.gain && A.resume && A.close && A.time && A.state && A.connect && A.disconnect &&
     A.offset && A.startSource && A.gainParam && A.stream && A.setValue && A.setValueAtTime && A.setTargetAtTime && A.cancel &&
@@ -193,7 +195,9 @@
   const mic = new NativeMap()
   const peers = new NativeSet()
   let covered = new NativeSet() // remote tracks heard through the speaker tap (see below)
-  let rec = null // { id, ctx, dest, micGain, micLevel, recorder, sources: Map<track, node>, includeMic, seq, mime, paused, unkick, queue... }
+  // The recording graph: remote sources -> mix; mic sources -> micGain (the mute gate) -> mix;
+  // mix (muted while audio is off) and a silent keep-alive -> dest -> recorder.
+  let rec = null // { id, ctx, dest, mix, mixParam, micGain, micLevel, recorder, sources: Map<track, node>, includeMic, seq, mime, paused, unkick, queue... }
   let micOn = false // follows the call app's own mute button; closed until the content script says unmuted
 
   const kindOf = (t) => { try { return call(trackKind, t) } catch { return "" } }
@@ -208,7 +212,7 @@
       const stream = new NativeMediaStream()
       call(streamAddTrack, stream, track)
       const node = call(A.source, rec.ctx, stream)
-      call(A.connect, node, isMic ? rec.micGain : rec.dest)
+      call(A.connect, node, isMic ? rec.micGain : rec.mix)
       call(map.set, rec.sources, track, node)
     } catch (e) {
       post({ type: "log", id: rec.id, message: "attach failed: " + errText(e, "name") })
@@ -742,7 +746,7 @@
     if (rec) stop(rec.id)
     prune()
     const state = {
-      __proto__: null, id, ctx: null, dest: null, micGain: null, micParam: null, micLevel: -1, recorder: null,
+      __proto__: null, id, ctx: null, dest: null, mix: null, mixParam: null, micGain: null, micParam: null, micLevel: -1, recorder: null,
       sources: new NativeMap(), includeMic, seq: 0, mime: "", paused: false, unkick: null,
       queue: new NativeMap(), head: 0, tail: 0, busy: false,
     }
@@ -773,7 +777,12 @@
       state.micGain = call(A.gain, ctx)
       state.micParam = call(A.gainParam, state.micGain)
       call(A.setValue, state.micParam, 0)
-      call(A.connect, state.micGain, state.dest)
+      // Everything recorded goes through the mix; audio off mid-call mutes it (see pause).
+      state.mix = call(A.gain, ctx)
+      state.mixParam = call(A.gainParam, state.mix)
+      call(A.setValue, state.mixParam, 1)
+      call(A.connect, state.micGain, state.mix)
+      call(A.connect, state.mix, state.dest)
       const mimes = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"]
       for (let i = 0; i < mimes.length && !state.mime; i++) if (call(isTypeSupported, NativeMediaRecorder, mimes[i])) state.mime = mimes[i]
       state.recorder = new NativeMediaRecorder(call(A.stream, state.dest), { __proto__: null, mimeType: state.mime, audioBitsPerSecond: 48000 })
@@ -825,12 +834,13 @@
     later(() => teardown(r), 1000)
   }
 
+  // Audio off/on mid-call: mute or unmute the mix at once (no ramp: nothing audible may get in
+  // after off). The recorder never pauses, so the file keeps the call's timeline. The mic gate
+  // (micGain) is separate: unmuting the mix doesn't open a closed mic.
   function pause(id, on) {
     if (!rec || rec.id !== id) return
     try {
-      const st = call(R.state, rec.recorder)
-      if (on && st === "recording") call(R.pause, rec.recorder)
-      else if (!on && st === "paused") call(R.resume, rec.recorder)
+      call(A.setValue, rec.mixParam, on ? 0 : 1)
       rec.paused = on
       post({ type: on ? "paused" : "resumed", id })
     } catch (e) {

@@ -66,6 +66,5 @@ These were found or deferred during the November 2026 audit and fixes (0.3.0). N
   - the offscreen document's sender check;
   - a frozen tab's liveness probe timing out;
   - adopting a download that Chrome renamed with "(1)";
-  - pause/resume mid-call;
   - an audio context suspended by autoplay rules.
 - Minor diagnostics: Meet's data-channel `send` wrapper logs outgoing frames before they are actually sent, and a FileReader error drops a chunk without logging.

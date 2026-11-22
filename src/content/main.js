@@ -8,8 +8,9 @@
 //
 // Recorder ownership lives on the session, not in the settings: session.rec is set when this
 // session's recorder was started, and the end of the session always stops it by id.
-// Turning audio off mid-call pauses that recorder, on again resumes it (or starts it if the
-// call began with audio off); the mic setting attaches/detaches the mic mid-call.
+// Turning audio off mid-call mutes that recorder (it records silence, so the file keeps the
+// call's timeline), on again unmutes it (or starts it if the call began with audio off: the
+// worker is told when, see audio-started); the mic setting attaches/detaches the mic mid-call.
 //
 // Every write to the service worker is acknowledged (see post/deliver): failures are retried
 // with backoff, a session's writes wait until its session-start is stored, and session-end is
@@ -626,7 +627,11 @@
       const detail = { type, id: m.id }
       for (const k of ["mime", "remote", "mic", "taps", "tapped", "state"]) if (typeof m[k] === "string" || typeof m[k] === "number") detail[k] = m[k]
       if (typeof m.message === "string") detail.message = m.message.slice(0, 300)
-      if (rec.session) post(rec.session, { type: "audio-" + type, id: m.id, detail })
+      const msg = { type: "audio-" + type, id: m.id, detail }
+      // When the recorder started: the audio file starts there (audio turned on mid-call starts
+      // it late), and the transcript header says how far into the call that was.
+      if (type === "started") msg.at = Date.now()
+      if (rec.session) post(rec.session, msg)
     }
   }
   if (bridge) bridge.onMessage(onPageMessage)
