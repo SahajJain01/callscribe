@@ -248,7 +248,7 @@ test("meet channels: patched MessageEvent/RTCDataChannel/Date built-ins can't ch
 // window.event.target and own the channel. All three scripts together, every page-bound message.
 const PAGE_SCRIPTS = ["src/page/render-keepalive.js", "src/page/audio-hook.js", "src/page/meet-channels.js"]
 
-test("no page-patchable built-in runs while a private-channel event is dispatched (SEC-01)", async () => {
+test("no page-patchable built-in runs while a private-channel event is dispatched, and none is handed a private object (SEC-01)", async () => {
   const p = createPage({ ctxState: "suspended" })
   const w = p.win
   w.location.hostname = "meet.google.com"
@@ -264,15 +264,20 @@ test("no page-patchable built-in runs while a private-channel event is dispatche
   // records what window.event points at when it is called. The vm has its own intrinsics for
   // literals ([] and async functions), so both realms' prototypes are patched.
   const seen = [] // [patch, window.event.target]
+  const handed = [] // [replaced global, an argument or this, that value's target if it is an event]
   const calls = {}
   let busy = false
-  const record = (name) => {
+  const record = (name, values) => {
     if (busy) return
     busy = true
     try {
       calls[name] = (calls[name] || 0) + 1
       const ev = w.event
       if (ev && ev.target) seen[seen.length] = [name, ev.target]
+      if (values) for (let i = 0; i < values.length; i++) {
+        const v = values[i]
+        handed[handed.length] = [name, v, v instanceof Event ? v.target : undefined]
+      }
     } finally { busy = false }
   }
   const undo = []
@@ -292,17 +297,35 @@ test("no page-patchable built-in runs while a private-channel event is dispatche
     Object.defineProperty(proto, "constructor", { configurable: true, get() { record("Promise.constructor"); return d.value } })
     undo.push(() => Object.defineProperty(proto, "constructor", d))
   }
-  for (const k of ["setTimeout", "clearTimeout"]) {
+  for (const k of ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "queueMicrotask"]) {
     const orig = w[k]
-    w[k] = function () { record(k); return Reflect.apply(orig, this, arguments) }
+    w[k] = function () { record(k, [this, ...arguments]); return Reflect.apply(orig, this, arguments) }
     undo.push(() => { w[k] = orig })
   }
   const perfNow = w.performance.now
-  w.performance.now = function () { record("performance.now"); return Reflect.apply(perfNow, this, arguments) }
+  w.performance.now = function () { record("performance.now", [this]); return Reflect.apply(perfNow, this, arguments) }
   undo.push(() => { w.performance.now = perfNow })
-  // Control: the page's own event on its own node, with a listener calling a patched built-in.
+  // The page also replaces the global functions and namespaces the scripts could look up at call
+  // time (Boolean(x), String(x), new Error(), Object.*, Date.now, Math.*...). Each replacement
+  // records window.event and everything it is handed.
+  const spies = {}
+  const spy = (name, fn) => spies[name] || (spies[name] = new Proxy(fn, {
+    apply(t, self, a) { record(name, [self, ...a]); return Reflect.apply(t, self, a) },
+    construct(t, a, nt) { record("new " + name, a); return Reflect.construct(t, a, nt === spies[name] ? t : nt) },
+    get(t, k) { const v = Reflect.get(t, k); return typeof v === "function" && k !== "prototype" && k !== "constructor" ? spy(name + "." + String(k), v) : v },
+  }))
+  const namespace = (name, o) => new Proxy(o, { get(t, k) { const v = Reflect.get(t, k); return typeof v === "function" ? spy(name + "." + String(k), v) : v } })
+  const globals = { Boolean, String, Number, Object, Array, Error, TypeError, RangeError, Symbol, Date, Promise, Proxy, Uint8Array, ArrayBuffer, Map, Set, WeakMap, WeakSet }
+  for (const k of [...Object.keys(globals), "Math", "JSON", "Reflect"]) {
+    const had = Object.prototype.hasOwnProperty.call(w, k)
+    const orig = w[k]
+    const host = k in globals ? globals[k] : globalThis[k]
+    w[k] = k in globals ? spy(k, host) : namespace(k, host)
+    undo.push(() => { if (had) w[k] = orig; else delete w[k] })
+  }
+  // Control: the page's own event on its own node, with a listener calling patched built-ins.
   const own = new w.EventTarget()
-  own.addEventListener("x", () => new Map().forEach(() => {}))
+  own.addEventListener("x", () => { new Map().forEach(() => {}); w.Boolean(own) })
   try {
     own.dispatchEvent(new w.CustomEvent("x"))
     const send = (m) => p.toPage(m)
@@ -331,9 +354,21 @@ test("no page-patchable built-in runs while a private-channel event is dispatche
   for (const type of ["keepalive-status", "started", "paused", "resumed", "status", "dc-open", "dc-sent", "chunk", "stopped"]) {
     assert.ok(of(p, type).length > 0, "control: no " + type + " reply, so the message wasn't handled")
   }
+  assert.ok(seen.some(([name, t]) => name === "Boolean" && t === own), "control: a replaced global called from a page listener sees window.event")
+  assert.ok(handed.some(([name, v]) => name === "Boolean" && v === own), "control: a replaced global's arguments are recorded")
+  assert.ok(p.recorders.length > 0 && p.readers.length > 0, "control: CallScribe made a recorder and read a chunk")
   const leaked = seen.filter(([, t]) => t === node).map(([name]) => name)
   assert.deepEqual([...new Set(leaked)], [], "page code ran with window.event.target = the private node")
   // The other listeners on CallScribe's own objects (recorder dataavailable/stop, FileReader load).
-  const ours = seen.filter(([, t]) => p.recorders.includes(t) || t instanceof w.FileReader).map(([name]) => name)
+  const ours = seen.filter(([, t]) => p.recorders.includes(t) || p.readers.includes(t)).map(([name]) => name)
   assert.deepEqual([...new Set(ours)], [], "page code ran with window.event.target = CallScribe's recorder or reader")
+  // Nothing page code replaced was handed CallScribe's objects: the node, the recorder (or its
+  // stream), the reader, the recorder's state object, its AudioContext, nodes or params, or an
+  // event whose target is one of them. (This test page makes no AudioContext of its own.)
+  const isPrivate = (v) => v === node || p.recorders.includes(v) || p.readers.includes(v) || p.contexts.includes(v) ||
+    p.recorders.some((r) => r.stream === v) ||
+    ((v instanceof w.AudioNode || v instanceof w.AudioParam) && p.contexts.includes(v.ctx)) ||
+    (v !== null && typeof v === "object" && Object.getPrototypeOf(v) === null && p.recorders.includes(v.recorder))
+  const given = handed.filter(([, v, t]) => isPrivate(v) || (t !== undefined && isPrivate(t))).map(([name]) => name)
+  assert.deepEqual([...new Set(given)], [], "a page-replaced global was handed a CallScribe object")
 })

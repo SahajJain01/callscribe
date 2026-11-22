@@ -42,7 +42,7 @@
   const removeListener = EventTarget.prototype.removeEventListener
   const dispatch = EventTarget.prototype.dispatchEvent
   const listen = (target, type, fn) => call(addListener, target, type, fn)
-  const trusted = (ev) => Boolean(ev) && ev.isTrusted === true
+  const trusted = (ev) => ev !== null && typeof ev === "object" && ev.isTrusted === true
   const relatedTargetOf = member(MouseEvent, "relatedTarget", "get")
   const detailOf = member(CustomEvent, "detail", "get")
   const hasOwn = Object.prototype.hasOwnProperty
@@ -73,7 +73,10 @@
   const dcSend = member(DC, "send")
   const messageData = member(window.MessageEvent, "data", "get")
   const channelOf = member(window.RTCDataChannelEvent, "channel", "get")
-  const NativeBlob = Blob
+  const blobSize = member(Blob, "size", "get")
+  // A brand check (the captured getter throws for anything but a real Blob): instanceof would
+  // look up Blob[Symbol.hasInstance], which page code can define, and hand it the data.
+  const isBlob = (d) => { try { call(blobSize, d); return true } catch { return false } }
 
   // --- private channel (see src/content/bridge.js)
   let port = null
@@ -85,6 +88,10 @@
     const node = apply(relatedTargetOf, ev, [])
     // Fail closed: the genuine handshake comes at document_start, before the page has any
     // <script>. One arriving later could only come from page code.
+    // The HTMLCollection's .length is read without a captured getter, and window.event is the
+    // handshake here. That is safe: no page script can exist while a genuine handshake is
+    // answered (bridge.js answers only while the document is bare), and one that did exist
+    // could read the node from the handshake's relatedTarget anyway. Don't copy this elsewhere.
     if (port || !node || apply(scriptsOf, document, []).length) return
     port = node
     listen(port, TO_PAGE, (e) => {
@@ -120,7 +127,7 @@
       emit(call(sliceBuffer, data, 0))
       return
     } catch {}
-    if (data instanceof NativeBlob) {
+    if (isBlob(data)) {
       try { call(promiseThen, call(blobArrayBuffer, data), emit, () => {}) } catch {}
     }
   }

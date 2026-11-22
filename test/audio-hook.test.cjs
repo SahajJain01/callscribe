@@ -206,6 +206,8 @@ test("start for a new session while another id records: the old recorder is stop
   assert.equal(p.recorders[0].state, "inactive")
   assert.ok(of(p, "stopped").some((m) => m.id === "old"))
   assert.ok(of(p, "started").some((m) => m.id === "new"))
+  // Reply order with a live recorder: the new id starts, then the old one's last chunk, then its 'stopped'.
+  assert.deepEqual(p.fromPage.filter((m) => ["started", "chunk", "stopped"].includes(m.type)).map((m) => m.type + ":" + m.id).slice(1), ["started:new", "chunk:old", "stopped:old"])
   p.recorders[1].emit(new Uint8Array([7]))
   await p.flush()
   const chunks = of(p, "chunk")

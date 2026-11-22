@@ -18,6 +18,18 @@ const TO_EXT = "__callscribe_to_ext"
 const TRUSTED = Symbol("trusted")
 const blobArrayBuffer = Blob.prototype.arrayBuffer // the fake FileReader's own (native) reader
 const promiseThen = Promise.prototype.then // ...and its own then (a test patching the page's built-ins must not see the fake browser)
+// The fake browser's own bookkeeping (native code in Chrome, invisible to page scripts) uses Map
+// methods captured here and index writes instead of push(), so a test that patches the page's
+// Map/Array prototypes sees only CallScribe's calls.
+const mapSet = Map.prototype.set
+const mapDelete = Map.prototype.delete
+const mapClear = Map.prototype.clear
+const M = {
+  set: (m, k, v) => Reflect.apply(mapSet, m, [k, v]),
+  delete: (m, k) => Reflect.apply(mapDelete, m, [k]),
+  clear: (m) => Reflect.apply(mapClear, m, []),
+}
+const append = (arr, v) => { arr[arr.length] = v }
 class FakeEvent extends Event {
   get isTrusted() { return this[TRUSTED] === true }
 }
@@ -47,9 +59,9 @@ function createPage(opts = {}) {
   let now = 0
   let nextTimer = 1
   const timers = new Map() // id -> { at, fn, every }
-  const setTimeout = (fn, ms) => { const id = nextTimer++; timers.set(id, { at: now + (ms || 0), fn }); return id }
-  const clearTimeout = (id) => { timers.delete(id) }
-  const setInterval = (fn, ms) => { const id = nextTimer++; timers.set(id, { at: now + ms, fn, every: ms }); return id }
+  const setTimeout = (fn, ms) => { const id = nextTimer++; M.set(timers, id, { at: now + (ms || 0), fn }); return id }
+  const clearTimeout = (id) => { M.delete(timers, id) }
+  const setInterval = (fn, ms) => { const id = nextTimer++; M.set(timers, id, { at: now + ms, fn, every: ms }); return id }
   const clearInterval = clearTimeout
   function advance(ms) {
     const end = now + ms
@@ -60,7 +72,7 @@ function createPage(opts = {}) {
       const [id, t] = first
       now = t.at
       if (t.every) t.at += t.every
-      else timers.delete(id)
+      else M.delete(timers, id)
       t.fn()
     }
     now = end
@@ -69,11 +81,11 @@ function createPage(opts = {}) {
   // --- rAF that never runs on its own (a tab that isn't drawn) unless the test calls frame()
   const rafs = new Map()
   let nextRaf = 1
-  const nativeRAF = (cb) => { const id = nextRaf++; rafs.set(id, cb); return id }
-  const nativeCancel = (id) => { rafs.delete(id) }
+  const nativeRAF = (cb) => { const id = nextRaf++; M.set(rafs, id, cb); return id }
+  const nativeCancel = (id) => { M.delete(rafs, id) }
   function frame() {
     const due = [...rafs]
-    rafs.clear()
+    M.clear(rafs)
     for (const [, cb] of due) cb(now)
   }
 
@@ -81,6 +93,7 @@ function createPage(opts = {}) {
   // them the way a page script would), and only events the "browser" fires are trusted.
   const contexts = []
   const recorders = []
+  const readers = [] // every FileReader made in the page (in the hook's tests, the hook's)
   const fire = (target, ev) => { ev[TRUSTED] = true; return target.dispatchEvent(ev) }
   class Track extends EventTarget {
     constructor(kind = "audio") {
@@ -122,7 +135,7 @@ function createPage(opts = {}) {
     }
     get label() { return this._label }
     get readyState() { return this._state }
-    send(d) { this.sent.push(d) }
+    send(d) { append(this.sent, d) }
   }
   class PeerConnection extends EventTarget {
     constructor() {
@@ -136,13 +149,13 @@ function createPage(opts = {}) {
     get signalingState() { return this._sig }
     getReceivers() { return this.receivers.slice() }
     addRemoteTrack(track) {
-      this.receivers.push(new RTCRtpReceiver(track))
+      append(this.receivers, new RTCRtpReceiver(track))
       fire(this, new RTCTrackEvent("track", { track }))
     }
     close() { this._conn = "closed"; this._sig = "closed" } // no event, like Chrome
     createDataChannel(label) {
       const ch = new RTCDataChannel(label)
-      this.channels.push(ch)
+      append(this.channels, ch)
       return ch
     }
     remoteChannel(label) { // a channel the other side opened
@@ -174,7 +187,7 @@ function createPage(opts = {}) {
       else if (n.ctx !== this.ctx) throw InvalidAccess("different contexts")
       if (output >= this._outputs) throw new Error("IndexSizeError: output")
       const param = n instanceof AudioParam
-      if (!this.conns.some((c) => c.to === n && c.o === output && c.i === (param ? -1 : input))) this.conns.push({ to: n, o: output, i: param ? -1 : input })
+      if (!this.conns.some((c) => c.to === n && c.o === output && c.i === (param ? -1 : input))) append(this.conns, { to: n, o: output, i: param ? -1 : input })
       return param ? undefined : n
     }
     disconnect(...a) {
@@ -230,15 +243,15 @@ function createPage(opts = {}) {
       this.gains = []
       this.resumeCalls = 0
       this._destination = new AudioDestinationNode(this)
-      contexts.push(this)
+      append(contexts, this)
     }
     get destination() { return this._destination }
     get state() { return this._state }
     get currentTime() { return 0 }
     createMediaStreamDestination() { return (this.dest = new MediaStreamAudioDestinationNode(this)) }
     createConstantSource() { return new ConstantSourceNode(this) }
-    createGain() { const n = new GainNode(this); this.gains.push(n); return n }
-    createMediaStreamSource(stream) { const n = new MediaStreamAudioSourceNode(this, { mediaStream: stream }); this.sources.push(n); return n }
+    createGain() { const n = new GainNode(this); append(this.gains, n); return n }
+    createMediaStreamSource(stream) { const n = new MediaStreamAudioSourceNode(this, { mediaStream: stream }); append(this.sources, n); return n }
     createMediaStreamTrackSource(track) { return new MediaStreamTrackAudioSourceNode(this, { mediaStreamTrack: track }) }
     createMediaElementSource() { return new MediaElementAudioSourceNode(this) }
     createChannelSplitter(n = 6) { return new ChannelSplitterNode(this, n) }
@@ -252,7 +265,7 @@ function createPage(opts = {}) {
   }
   class MediaStream {
     constructor(tracks) { this.tracks = tracks ? [...tracks] : [] }
-    addTrack(t) { this.tracks.push(t) }
+    addTrack(t) { append(this.tracks, t) }
     getAudioTracks() { return this.tracks.filter((t) => t.kind === "audio") }
     // Like the browser: the tracks are cloned natively, not through MediaStreamTrack#clone.
     clone() { return new MediaStream(this.tracks.map((t) => { const c = new Track(t._kind); c.clonedFrom = t; return c })) }
@@ -264,7 +277,7 @@ function createPage(opts = {}) {
       this.stream = stream
       this.mimeType = o && o.mimeType
       this._state = "inactive"
-      recorders.push(this)
+      append(recorders, this)
     }
     static isTypeSupported(m) { return m === "audio/webm;codecs=opus" }
     get state() { return this._state }
@@ -280,7 +293,7 @@ function createPage(opts = {}) {
     emit(bytes) { fire(this, new BlobEvent("dataavailable", { data: new Blob([bytes], { type: "audio/webm" }) })) }
   }
   class FileReader extends EventTarget {
-    constructor() { super(); this._result = null }
+    constructor() { super(); this._result = null; append(readers, this) }
     get result() { return this._result }
     readAsArrayBuffer(blob) {
       if (!(blob instanceof Blob)) throw new TypeError("not a Blob")
@@ -330,7 +343,7 @@ function createPage(opts = {}) {
   const doc = new Document()
   const posted = [] // anything sent with window.postMessage
   win.postMessage = (data) => {
-    posted.push(data)
+    append(posted, data)
     const ev = new Event("message")
     Object.defineProperty(ev, "data", { value: data })
     Object.defineProperty(ev, "source", { value: globalProxy })
@@ -341,7 +354,7 @@ function createPage(opts = {}) {
     mediaDevices: {
       async getUserMedia() {
         const t = new Track("audio")
-        gumTracks.push(t)
+        append(gumTracks, t)
         return new MediaStream([t])
       },
     },
@@ -383,7 +396,7 @@ function createPage(opts = {}) {
   const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)) }
 
   return {
-    win, doc, load, connect, toPage, fromPage, posted, advance, frame, flush, rafs, timers, contexts, recorders, gumTracks,
+    win, doc, load, connect, toPage, fromPage, posted, advance, frame, flush, rafs, timers, contexts, recorders, readers, gumTracks,
     Track, PeerConnection, MouseEvent, MessageEvent, BlobEvent, FakeEvent, fire, HANDSHAKE, TO_PAGE, TO_EXT,
     get now() { return now },
   }

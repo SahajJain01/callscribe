@@ -70,6 +70,10 @@
     const node = apply(relatedTargetOf, ev, [])
     // Fail closed: the genuine handshake comes at document_start, before the page has any
     // <script>. One arriving later could only come from page code.
+    // The HTMLCollection's .length is read without a captured getter, and window.event is the
+    // handshake here. That is safe: no page script can exist while a genuine handshake is
+    // answered (bridge.js answers only while the document is bare), and one that did exist
+    // could read the node from the handshake's relatedTarget anyway. Don't copy this elsewhere.
     if (port || !node || apply(scriptsOf, document, []).length) return
     port = node
     apply(addListener, port, [TO_PAGE, (e) => {

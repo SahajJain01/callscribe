@@ -59,7 +59,10 @@
   const listen = (target, type, fn, capture) => call(addListener, target, type, fn, capture === true)
   const unlisten = (target, type, fn, capture) => call(removeListener, target, type, fn, capture === true)
   // isTrusted is an unforgeable own property of every Event: false for dispatchEvent() from script.
-  const trusted = (ev) => Boolean(ev) && ev.isTrusted === true
+  // No global function (Boolean, String, Error...) is looked up after load: the page can replace
+  // them, and one called from a listener on our recorder or reader would see it as
+  // window.event.target (see src/content/bridge.js, "No work in the listener").
+  const trusted = (ev) => ev !== null && typeof ev === "object" && ev.isTrusted === true
   const relatedTargetOf = member(MouseEvent, "relatedTarget", "get")
   const detailOf = member(CustomEvent, "detail", "get")
   const hasOwn = Object.prototype.hasOwnProperty
@@ -73,6 +76,25 @@
   const queueTask = window.queueMicrotask
   const soon = queueTask ? (fn) => call(queueTask, window, fn) : (fn) => later(fn, 0)
   const noop = () => {}
+  const NativeError = Error
+  // An error's name or message, read without running page code: the captured DOMException
+  // accessors, else data properties only (getters are never called).
+  const domError = { __proto__: null, name: member(window.DOMException, "name", "get"), message: member(window.DOMException, "message", "get") }
+  function errText(e, key) {
+    try {
+      if (domError[key]) {
+        try {
+          const v = call(domError[key], e)
+          if (typeof v === "string") return v
+        } catch {}
+      }
+      for (let o = e; o !== null && (typeof o === "object" || typeof o === "function"); o = getProto(o)) {
+        const d = getOwn(o, key)
+        if (d) return apply(hasOwn, d, ["value"]) && typeof d.value === "string" ? d.value : ""
+      }
+    } catch {}
+    return typeof e === "string" ? e : ""
+  }
   const promiseThen = Promise.prototype.then
   const settle = (p) => { try { call(promiseThen, p, noop, noop) } catch {} }
   const map = {
@@ -136,7 +158,7 @@
   const pageTrackSource = member(NativeAudioContext, "createMediaStreamTrackSource")
   const trackClone = member(window.MediaStreamTrack, "clone")
   // Everything the recorder needs. If any of it is missing, starting reports an error instead.
-  const canRecord = Boolean(NativeMediaRecorder && isTypeSupported && R.start && R.stop && R.pause && R.resume && R.state &&
+  const canRecord = !!(NativeMediaRecorder && isTypeSupported && R.start && R.stop && R.pause && R.resume && R.state &&
     blobDataOf && blobSize && NativeFileReader && readAsArrayBuffer && readerResult && NativeAudioContext &&
     A.source && A.dest && A.constant && A.gain && A.resume && A.close && A.time && A.state && A.connect && A.disconnect &&
     A.offset && A.startSource && A.gainParam && A.stream && A.setValue && A.setValueAtTime && A.setTargetAtTime && A.cancel &&
@@ -152,6 +174,10 @@
     const node = apply(relatedTargetOf, ev, [])
     // Fail closed: the genuine handshake comes at document_start, before the page has any
     // <script>. One arriving later could only come from page code.
+    // The HTMLCollection's .length is read without a captured getter, and window.event is the
+    // handshake here. That is safe: no page script can exist while a genuine handshake is
+    // answered (bridge.js answers only while the document is bare), and one that did exist
+    // could read the node from the handshake's relatedTarget anyway. Don't copy this elsewhere.
     if (port || !node || apply(scriptsOf, document, []).length) return
     port = node
     listen(port, TO_PAGE, (e) => {
@@ -185,7 +211,7 @@
       call(A.connect, node, isMic ? rec.micGain : rec.dest)
       call(map.set, rec.sources, track, node)
     } catch (e) {
-      post({ type: "log", id: rec.id, message: "attach failed: " + String(e && e.name) })
+      post({ type: "log", id: rec.id, message: "attach failed: " + errText(e, "name") })
     }
   }
 
@@ -316,9 +342,9 @@
   const remoteEver = new NativeWeakSet() // every receiver track
   const protoChain = (o, P) => { try { for (let x = o; x; x = getProto(x)) if (x === P) return true } catch {} return false }
   const isObj = (d) => d !== null && typeof d === "object"
-  const isSpeakers = (d) => Boolean(SpeakersProto) && isObj(d) && protoChain(d, SpeakersProto)
-  const isNode = (d) => Boolean(AudioNodeProto) && isObj(d) && protoChain(d, AudioNodeProto)
-  const isParam = (d) => Boolean(AudioParamProto) && isObj(d) && protoChain(d, AudioParamProto)
+  const isSpeakers = (d) => !!SpeakersProto && isObj(d) && protoChain(d, SpeakersProto)
+  const isNode = (d) => !!AudioNodeProto && isObj(d) && protoChain(d, AudioNodeProto)
+  const isParam = (d) => !!AudioParamProto && isObj(d) && protoChain(d, AudioParamProto)
   const rootTrack = (t) => { for (let i = 0; i < 50 && call(weak.has, cloneOf, t); i++) t = call(weak.get, cloneOf, t); return t }
   // WebIDL unsigned long (what the browser makes of an output/input index).
   const u32 = (v) => { const n = +v; return n === n && n !== Infinity && n !== -Infinity ? (n - (n % 1)) >>> 0 : 0 }
@@ -721,7 +747,7 @@
       queue: new NativeMap(), head: 0, tail: 0, busy: false,
     }
     try {
-      if (!canRecord) throw new Error("audio recording is not available in this browser")
+      if (!canRecord) throw new NativeError("audio recording is not available in this browser")
       const ctx = (state.ctx = new NativeAudioContext({ __proto__: null, sampleRate: 48000 }))
       // Autoplay policy can leave the graph suspended until the user interacts with the page.
       if (call(A.state, ctx) !== "running") {
@@ -753,7 +779,7 @@
       state.recorder = new NativeMediaRecorder(call(A.stream, state.dest), { __proto__: null, mimeType: state.mime, audioBitsPerSecond: 48000 })
     } catch (e) {
       teardown(state)
-      post({ type: "error", id, message: String((e && e.message) || e) })
+      post({ type: "error", id, message: errText(e, "message") || errText(e, "name") || "error" })
       return
     }
     const recorder = state.recorder
@@ -775,7 +801,7 @@
     } catch (e) {
       rec = null
       teardown(state)
-      post({ type: "error", id, message: String((e && e.message) || e) })
+      post({ type: "error", id, message: errText(e, "message") || errText(e, "name") || "error" })
       return
     }
     post({ type: "started", id, mime: state.mime, remote: call(map.size, remote), mic: call(map.size, mic), taps: call(map.size, taps), tapped: call(map.size, tapped), state: call(A.state, state.ctx) })
@@ -808,7 +834,7 @@
       rec.paused = on
       post({ type: on ? "paused" : "resumed", id })
     } catch (e) {
-      post({ type: "log", id, message: "pause/resume failed: " + String(e && e.name) })
+      post({ type: "log", id, message: "pause/resume failed: " + errText(e, "name") })
     }
   }
 
@@ -836,7 +862,7 @@
       setMicLevel()
     } else if (type === "status") {
       post({
-        type: "status", recording: Boolean(rec), id: rec ? rec.id : null, paused: Boolean(rec && rec.paused), state: rec ? call(A.state, rec.ctx) : null,
+        type: "status", recording: rec !== null, id: rec ? rec.id : null, paused: rec !== null && rec.paused === true, state: rec ? call(A.state, rec.ctx) : null,
         remote: call(map.size, remote), mic: call(map.size, mic), peers: call(set.size, peers), sources: rec ? call(map.size, rec.sources) : 0,
         micOn, includeMic: rec ? rec.includeMic : null, micGain: rec ? rec.micLevel : null,
         taps: call(map.size, taps), tapped: call(map.size, tapped), covered: call(set.size, covered),
