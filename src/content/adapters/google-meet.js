@@ -167,7 +167,7 @@
           if (m.dir === "out") {
             const d = P.decodeOutgoing(bytes)
             if (!d || d.kind !== "language" || d.seq >= OWN_SEQ) return
-            meetSent.set(d.seq, { off: !d.lang, at: ++sends })
+            meetSent.set(d.seq, { off: !d.lang, lang: d.lang, at: ++sends })
             if (meetSent.size > 50) meetSent.delete(meetSent.keys().next().value)
             if (d.lang) {
               // A new subscription, even while ours flows: its utterance ids may start again (I4).
@@ -210,7 +210,18 @@
             if (d.kind === "reply" && ours.has(d.seq)) {
               const req = ours.get(d.seq)
               ours.delete(d.seq)
-              if (!sameLang(req.lang, wanted()) || req.at < overrideOrder) return
+              if (!sameLang(req.lang, wanted())) {
+                // Replies come in the order the server applied the requests: one for another
+                // language while ours is live means the server switched away from ours. Ask again.
+                if (flowing) {
+                  stopped()
+                  switching = true
+                  tries = 0
+                  request()
+                }
+                return
+              }
+              if (req.at < overrideOrder) return
               pending = 0
               tries = 0
               epoch++
@@ -222,8 +233,11 @@
               const req = meetSent.get(d.seq)
               meetSent.delete(d.seq)
               if (req.off) offAt = 0 // the server has applied it
-              if (req.off && answeredSentAt > req.at) {
-                // Meet's off was applied after a request sent later (see meetSent above).
+              const otherLang = !req.off && !sameLang(req.lang, wanted())
+              if ((req.off || otherLang) && answeredSentAt > req.at) {
+                // Meet's off, or its request for another language, was applied after a request
+                // sent later (see meetSent above): it overrode ours.
+                if (otherLang) switching = true
                 stopped()
                 tries = 0
                 quickUntil = Date.now() + QUICK_MS

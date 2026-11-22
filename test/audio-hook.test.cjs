@@ -578,6 +578,40 @@ test("the mic gate can't be opened through patched AudioParam/AudioNode prototyp
   assert.equal(gain._gain._v, 1)
 })
 
+test("the mix can't be observed or kept on through a patched AudioParam value setter or GainNode gain getter (final review D4)", async () => {
+  const p = setup()
+  const w = p.win
+  await micTrack(p)
+  // A page script watches every gain node and param it is handed, and keeps every value at 1.
+  const seen = []
+  const P = w.AudioParam.prototype
+  const val = Object.getOwnPropertyDescriptor(P, "value")
+  Object.defineProperty(P, "value", { ...val, set(v) { seen.push(this); val.set.call(this, 1) } })
+  for (const k of ["setValueAtTime", "setTargetAtTime"]) {
+    const orig = P[k]
+    P[k] = function (v, ...rest) { seen.push(this); return orig.call(this, 1, ...rest) }
+  }
+  const G = w.GainNode.prototype
+  const gainGet = Object.getOwnPropertyDescriptor(G, "gain")
+  Object.defineProperty(G, "gain", { ...gainGet, get() { seen.push(this); return gainGet.get.call(this) } })
+  p.toPage({ type: "start", id: "s1", includeMic: true })
+  await p.flush()
+  const ctx = p.contexts[0]
+  const mix = mixOf(ctx)
+  assert.ok(mix, "no mix node")
+  assert.equal(mix._gain._v, 1)
+  p.toPage({ type: "pause", id: "s1" }) // audio switched off mid-call: the mix goes to 0
+  await p.flush()
+  assert.equal(mix._gain._v, 0, "the mix kept on by a patched AudioParam")
+  p.toPage({ type: "resume", id: "s1" })
+  await p.flush()
+  assert.equal(mix._gain._v, 1)
+  p.toPage({ type: "pause", id: "s1" })
+  await p.flush()
+  assert.equal(mix._gain._v, 0)
+  assert.ok(!seen.some((o) => o === mix || o === mix._gain), "the page saw the mix node or its gain")
+})
+
 test("patched Map/Set prototypes never see the recorder's tracks, nodes or blobs (C1)", async () => {
   const p = setup()
   const mic = await micTrack(p)

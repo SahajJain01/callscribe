@@ -15,7 +15,7 @@ HOW IT WORKS
 • A small overlay on the call shows it's recording, with the latest caption. Click it to see the live transcript.
 • When the call ends, two files are saved to Downloads/CallScribe:
   – a Markdown transcript: who said what, with timestamps
-  – an audio recording of the call (WebM, or Ogg in browsers that can't record WebM), on the same clock as the transcript
+  – an audio recording of the call (WebM, or Ogg in browsers that can't record WebM), on the same clock as the transcript (or the transcript says where it starts)
 
 FEATURES
 • Starts and stops by itself when you join and leave a call

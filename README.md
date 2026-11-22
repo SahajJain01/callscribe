@@ -9,15 +9,16 @@ When a call ends, two files land in `Downloads/CallScribe/`:
 
 ```
 2026-11-04_1823_Google-Meet_weekly-sync_k3x9q.md     transcript, speaker turns with time offsets
-2026-11-04_1823_Google-Meet_weekly-sync_k3x9q.webm   audio backup (Opus), same clock as the transcript
+2026-11-04_1823_Google-Meet_weekly-sync_k3x9q.webm   audio backup (Opus), same clock as the transcript (unless audio started mid-call: see below)
 ```
 
 The audio is WebM, or Ogg (`.ogg`) in a browser that can't record WebM. The last part of the
 name is a short call id, so two calls never share a file name.
 
 The audio file covers the call from the moment its recorder started. Switching "Record audio
-backup" off mid-call leaves silence in the file for that span (nothing is recorded while it's
-off), so the transcript's times keep matching the file. If audio was turned on after the call
+backup" off mid-call leaves silence in the file for that span: none of the call's audio or your
+microphone is captured while it's off. The recorder keeps running and records silence, so the
+file still grows a little, and the transcript's times keep matching the file. If audio was turned on after the call
 began, the file starts then, and the transcript header says how far into the call (e.g.
 `starts 00:12:00 into the call: subtract that from the times below`).
 
@@ -42,7 +43,7 @@ Works in Chrome, Edge, Brave and other Chromium browsers. Slack huddles must be 
   captions on and reading them from the page as Meet shows them. The first press comes about
   8 seconds after the feed is seen to be down: 8 seconds into the call if it never starts; a
   feed that dies while people are talking still counts as running for 30 seconds after its
-  last caption, so there it is up to 38 seconds after that caption. While the feed is down,
+  last caption, so there it is about 38-39 seconds after that caption. While the feed is down,
   CC is turned back on every 5 seconds. Turning CC off in Meet or picking another caption
   language makes CallScribe ask Meet for the feed again; if Meet answers within those
   8 seconds, CC stays off.

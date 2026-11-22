@@ -509,6 +509,7 @@
     // would mean no session-end at all (lifecycle LC-2). It goes now, right after the last save:
     // the worker runs a session's writes in the order received, so that save is stored first.
     // A session whose session-start was never stored has nothing to end.
+    // Sent once, not retried: if it is lost, the worker's stale sweep ends the session.
     if (reason === "page-closed") {
       if (s.rec) toPage({ type: "stop", id: s.id })
       if (s.box.ready && !s.closed) request({ type: "session-end", id: s.id, reason, at }).catch(() => {})

@@ -141,3 +141,77 @@ test("a session-update followed at once by session-end (page closing) is stored 
   const text = Buffer.from(md.url.split("base64,")[1], "base64").toString("utf8")
   assert.ok(text.includes("Last words before the reload"), "the exported transcript misses the last update")
 })
+
+test("a session-end and a new session-start for one tab in the same tick leave REC on", async () => {
+  // A reload: the old page's session-end and the new page's session-start reach the worker
+  // together, in either order.
+  for (const order of ["end first", "start first"]) {
+    const bg = await loadBackground({ tabs: new Map([[5, () => ({ session: null })]]) })
+    const A = "google-meet-aaa-a1111"
+    const C = "google-meet-ccc-c3333"
+    assert.deepEqual(await bg.send(startMsg(A), bg.fromTab(5)), { ok: true })
+    const end = () => bg.send({ type: "session-end", id: A, reason: "page-closed", at: Date.now() }, bg.fromTab(5))
+    const start = () => bg.send(startMsg(C), bg.fromTab(5))
+    const replies = await Promise.all(order === "end first" ? [end(), start()] : [start(), end()])
+    assert.deepEqual(replies, [{ ok: true }, { ok: true }], order)
+    await new Promise((r) => setTimeout(r, 50))
+    assert.equal(bg.store.sessions.get(A).endReason, "page-closed", `${order}: control: A ended`)
+    assert.ok(!bg.store.sessions.get(C).endedAt, `${order}: control: C is live`)
+    assert.equal(lastBadge(bg, 5), "REC", `${order}: ${JSON.stringify(bg.badgeTexts(5))}`)
+  }
+})
+
+test("an audio chunk in flight at a page-closed end is stored or refused, never attached to an exported session twice", async () => {
+  const b64 = Buffer.from([1, 2, 3, 4]).toString("base64")
+  const chunk = (id, seq) => ({ type: "audio-chunk", id, seq, mime: "audio/webm", b64 })
+  const settle = () => new Promise((r) => setTimeout(r, 50))
+  const stored = (bg, id) => [...bg.store.chunks.values()].filter((c) => c.session === id).length
+  {
+    // The last chunk, the last save and the session-end go out together as the page closes.
+    const reads = []
+    const bg = await loadBackground({
+      tabs: new Map([[5, () => ({ session: null })]]),
+      offscreen: (msg, { store }) => {
+        if (msg.type === "make-url") reads.push([...store.chunks.values()].filter((c) => c.session === msg.id).length)
+        return { url: "blob:x/" + msg.id, mime: "audio/webm" }
+      },
+    })
+    const id = "google-meet-ccc-c1111"
+    await bg.send(startMsg(id, Date.now() - MIN), bg.fromTab(5))
+    const replies = await Promise.all([
+      bg.send(chunk(id, 0), bg.fromTab(5)),
+      bg.send({ type: "session-update", id, rev: 1, utterances: [], captionsOn: true }, bg.fromTab(5)),
+      bg.send({ type: "session-end", id, reason: "page-closed", at: Date.now() }, bg.fromTab(5)),
+    ])
+    await settle()
+    assert.deepEqual(replies, [{ ok: true }, { ok: true }, { ok: true }])
+    assert.deepEqual(reads, [1], "the audio export did not read the chunk sent with the end, or read twice")
+    assert.equal(bg.store.sessions.get(id).audio.chunks, 1)
+    assert.deepEqual(bg.log.downloads.map((d) => d.filename.split(".").pop()).sort(), ["md", "webm"])
+    // A chunk arriving after the export is refused for good, not stored, nothing exported again.
+    const late = await bg.send(chunk(id, 1), bg.fromTab(5))
+    await settle()
+    assert.equal(late.fatal, true, JSON.stringify(late))
+    assert.equal(stored(bg, id), 1)
+    assert.equal(bg.store.sessions.get(id).audio.chunks, 1)
+    assert.equal(bg.log.downloads.length, 2, "exported again")
+    assert.deepEqual(reads, [1])
+  }
+  {
+    // A chunk arriving while the export is running is refused too.
+    let release
+    const gate = new Promise((r) => (release = r))
+    const bg = await loadBackground({ tabs: new Map([[5, () => ({ session: null })]]), beforeDownload: () => gate })
+    const id = "google-meet-ddd-d1111"
+    await bg.send(startMsg(id, Date.now() - MIN), bg.fromTab(5))
+    const end = bg.send({ type: "session-end", id, reason: "page-closed", at: Date.now() }, bg.fromTab(5))
+    await settle()
+    const late = await bg.send(chunk(id, 0), bg.fromTab(5))
+    release()
+    await end
+    await settle()
+    assert.equal(late.fatal, true, JSON.stringify(late))
+    assert.equal(stored(bg, id), 0)
+    assert.equal(bg.log.downloads.length, 1, "control: the transcript only (no audio was stored)")
+  }
+})

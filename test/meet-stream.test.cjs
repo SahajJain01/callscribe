@@ -377,3 +377,66 @@ test("Meet: a late reply to a request sent before Meet's CC asked for another la
   assert.deepEqual(got, ["hello"])
   assert.ok(st.active())
 })
+
+// ---- final fix wave M1: a reply to a request in a language other than the wanted one, applied
+// after the wanted one was answered, proves the server switched away: ask again.
+test("a late reply to our own request for the previous language asks again in the wanted one", () => {
+  const { st, msg, got, requests, set } = withLanguage("vi-VN")
+  set("ja-JP")
+  st.languageChanged()
+  const ja = requests().at(-1)
+  set("ko-KR") // the user changes again within 2 s
+  st.languageChanged()
+  const ko = requests().at(-1)
+  assert.deepEqual([ja.lang, ko.lang], ["ja-JP", "ko-KR"])
+  msg("in", reply(ko.seq)) // the server applies ko first...
+  assert.ok(st.active())
+  msg("in", reply(ja.seq)) // ...and the earlier ja request last: it now serves ja
+  assert.equal(requests().length, 4, "the stream did not ask again")
+  const again = requests().at(-1)
+  assert.equal(again.lang, "ko-KR")
+  msg("in", tagged(1, 1, "こんにちは", "ja-JP", true))
+  msg("in", reply(again.seq))
+  msg("in", tagged(2, 1, "안녕하세요", "ko-KR", true))
+  assert.deepEqual(got, ["안녕하세요"])
+  assert.ok(st.active())
+})
+
+test("Meet's other-language request applied after ours is answered asks again in the wanted one", () => {
+  const { st, msg, got, requests } = withLanguage("en-US")
+  msg("out", P.encodeLanguage(4, "fr-FR").buffer) // Meet's CC asks for fr-FR; we ask for ours again
+  const ours = requests().at(-1)
+  assert.equal(requests().length, 2)
+  msg("in", reply(ours.seq)) // the server applies ours first...
+  msg("in", reply(4)) // ...then Meet's fr-FR, which it now serves
+  assert.equal(requests().length, 3, "the stream did not ask again")
+  const again = requests().at(-1)
+  assert.equal(again.lang, "en-US")
+  msg("in", tagged(1, 1, "bonjour", "fr-FR", true))
+  msg("in", reply(again.seq))
+  msg("in", tagged(2, 1, "hello", "en-US", true))
+  assert.deepEqual(got, ["hello"])
+  assert.ok(st.active())
+})
+
+test("a reply to a request for another language while the feed is down changes nothing", () => {
+  {
+    const { st, msg, requests, set } = withLanguage("vi-VN")
+    set("ja-JP")
+    st.languageChanged()
+    const ja = requests().at(-1)
+    set("ko-KR")
+    st.languageChanged()
+    const n = requests().length
+    msg("in", reply(ja.seq)) // the old request's reply before the new one's: the feed is down
+    assert.equal(requests().length, n, "asked again on a reply while the feed was down")
+    assert.equal(st.active(), false)
+  }
+  {
+    const { msg, requests } = withLanguage("en-US")
+    msg("out", P.encodeLanguage(4, "fr-FR").buffer)
+    const n = requests().length
+    msg("in", reply(4)) // Meet's fr-FR applied before ours was answered
+    assert.equal(requests().length, n, "asked again before ours was answered")
+  }
+})
