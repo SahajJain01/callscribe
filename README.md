@@ -32,11 +32,14 @@ Works in Chrome, Edge, Brave and other Chromium browsers. Slack huddles must be 
 
 - **Google Meet**: join the call. CallScribe starts recording when the call starts and gets
   captions from Meet's caption feed directly, so you don't need to turn on CC and Meet's
-  caption box stays off. If the feed doesn't start within 8 seconds, or stops for 8 seconds,
-  it falls back to turning Meet's captions on and reading them from the page as Meet shows
-  them (it keeps turning CC back on every 5 seconds while the feed is down). The second or so
-  the feed pauses while Meet answers a change (you turn CC off, or pick another caption
-  language) doesn't turn CC on.
+  caption box stays off. If the feed doesn't start, or stops, it falls back to turning Meet's
+  captions on and reading them from the page as Meet shows them. The first press comes about
+  8 seconds after the feed is seen to be down: 8 seconds into the call if it never starts; a
+  feed that dies while people are talking still counts as running for 30 seconds after its
+  last caption, so there it is up to 38 seconds after that caption. While the feed is down,
+  CC is turned back on every 5 seconds. Turning CC off in Meet or picking another caption
+  language makes CallScribe ask Meet for the feed again; if Meet answers within those
+  8 seconds, CC stays off.
   Captions are in the **caption language** you pick in the overlay (click it to expand, then
   the menu next to Captions) or in popup → Settings. It starts as your browser's language
   (e.g. a Vietnamese browser gets Vietnamese captions) and is kept for later calls. It wins

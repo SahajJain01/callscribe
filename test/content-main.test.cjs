@@ -843,30 +843,34 @@ const pvi = (f, n) => [(f << 3) | 0, ...pv(n)]
 const dcCaption = (id, v, text, dev) => new Uint8Array(pld(1, pld(1, [...pvi(1, id), ...pvi(2, v), ...pld(3, [...pvi(2, 1), ...pld(3, [...Buffer.from(text)]), ...pld(6, [...Buffer.from(dev)])])]))).buffer
 const dcReply = (seq) => new Uint8Array(pld(1, pld(2, [...pvi(1, seq), ...pld(3, [])]))).buffer
 
-// A Meet call with the feed live after 40 s without speech. The stream (loaded outside the vm)
-// runs on the env's fake clock and timers until the test ends.
+// A Meet call with the feed live after 40 s without speech (opts.feedDown: the channel opens but
+// our request is never answered, returned right away). The stream (loaded outside the vm) runs on
+// the env's fake clock and timers until the test ends. A press turns CC on unless opts.ccSticks
+// is false; opts.captionsOn(c, cc) overrides what the page reports.
+const REAL_CLOCK = { now: Date.now, setTimeout: globalThis.setTimeout }
 async function meetCall(t, opts = {}) {
-  const realNow = Date.now
-  const realSetTimeout = globalThis.setTimeout
   const presses = []
   const cc = { on: false }
   const c = createContent({
     settings: { autoCaptions: true, ...(opts.settings || {}) },
     adapter: {
       id: "google-meet", name: "Google Meet", createCaptionStream: meetAdapter.createCaptionStream,
-      captionsOn: () => cc.on, enableCaptions: () => { presses.push(c.now); cc.on = true },
+      captionsOn: () => (opts.captionsOn ? opts.captionsOn(c, cc) : cc.on),
+      enableCaptions: () => { presses.push(c.now); if (opts.ccSticks !== false) cc.on = true },
     },
   })
   Date.now = () => c.now
   globalThis.setTimeout = c.setTimeout
-  t.after(() => { Date.now = realNow; globalThis.setTimeout = realSetTimeout })
+  t.after(() => { Date.now = REAL_CLOCK.now; globalThis.setTimeout = REAL_CLOCK.setTimeout })
   const dc = (dir, buf) => c.fromPage({ type: "dc-msg", label: "captions_v2", dir, t: c.now, buf })
   // Our request's seq: every request the stream sends counts up from 100001.
   const ourSeq = () => 100000 + c.ofType(c.toPage, "dc-send").length
   await c.flush()
   c.state.inCall = true
   c.advance(1000)
+  const started = c.now
   c.fromPage({ type: "dc-open", label: "captions_v2" })
+  if (opts.feedDown) return { c, cc, dc, presses, ourSeq, started }
   dc("in", dcReply(ourSeq())) // our request answered: the feed flows
   if (opts.meetCc) {
     dc("out", P.encodeLanguage(4, "en-US").buffer) // the user has Meet's CC on too, same language
@@ -877,7 +881,7 @@ async function meetCall(t, opts = {}) {
   c.advance(40000)
   await c.flush()
   assert.equal(presses.length, 0, "CC pressed while the feed was live")
-  return { c, cc, dc, presses, ourSeq }
+  return { c, cc, dc, presses, ourSeq, started }
 }
 
 test("Meet: CC turned off after 40 s of silence is not pressed back on when the feed answers", async (t) => {
@@ -935,5 +939,141 @@ test("Slack: the first CC press still comes about a second into the huddle", asy
   assert.equal(presses, 0, "pressed as the huddle was seen")
   c.advance(1000)
   assert.equal(presses, 1, "no press a second into the huddle")
+  await leave(c)
+})
+
+// ---- Task 4 fix round 1: the grace counts from when the feed went down, and a reply to any of
+// our outstanding requests (in the language wanted, sent after Meet's latest off) counts.
+const rel = (presses, from) => presses.map((at) => at - from)
+
+test("Meet: a reply to our first request that arrives after we retried still counts", async (t) => {
+  {
+    const { c, cc, dc, presses, ourSeq } = await meetCall(t, { meetCc: true })
+    const off = c.now
+    const sentBefore = ourSeq()
+    dc("out", P.encodeLanguage(5, "").buffer) // the user turns CC off in Meet
+    cc.on = false
+    c.advance(200)
+    dc("in", dcReply(5)) // Meet's off applied
+    c.advance(100) // our resubscription goes out 300 ms after the off
+    const first = sentBefore + 1
+    assert.equal(ourSeq(), first, "the stream did not ask again")
+    c.advance(3000) // Meet answers only that first request, 3 s after it was sent
+    assert.ok(ourSeq() > first, "the stream did not retry before the answer")
+    dc("in", dcReply(first))
+    for (let i = 0; i < 30; i++) c.advance(1000)
+    await c.flush()
+    assert.deepEqual(rel(presses, off), [], "CC off: pressed although Meet answered our first request")
+    await leave(c)
+  }
+  {
+    const { c, dc, presses, ourSeq } = await meetCall(t)
+    const changed = c.now
+    await c.setSettings({ captionLang: "vi-VN" })
+    const first = ourSeq()
+    c.advance(7000) // Meet answers only our first request, 7 s after it was sent
+    assert.ok(ourSeq() > first, "the stream did not retry before the answer")
+    dc("in", dcReply(first))
+    for (let i = 0; i < 30; i++) c.advance(1000)
+    await c.flush()
+    assert.deepEqual(rel(presses, changed), [], "language change: pressed although Meet answered our first request")
+    await leave(c)
+  }
+})
+
+test("Meet: a late reply to a request for the previous language does not mark the feed live", async (t) => {
+  const { c, dc, presses, ourSeq, started } = await meetCall(t, { feedDown: true })
+  const old = ourSeq() // asked for the browser's language as the channel opened; no answer yet
+  assert.equal(old, 100001)
+  c.advance(1000)
+  await c.setSettings({ captionLang: "vi-VN" })
+  assert.equal(ourSeq(), old + 1, "the new language was not asked for")
+  c.advance(1000)
+  dc("in", dcReply(old)) // the answer to the old-language request; the new one is never answered
+  for (let i = 0; i < 10; i++) c.advance(1000)
+  await c.flush()
+  assert.equal(c.overlays.at(-1).updates.at(-1).source !== "feed", true, "the feed counts as live")
+  assert.ok(presses.length >= 1 && presses[0] - started <= 9000, "CC not pressed after the grace: " + rel(presses, started))
+  await leave(c)
+})
+
+test("Meet: a late reply to a request sent before Meet's captions-off does not mark the feed live", async (t) => {
+  const { c, dc, presses, ourSeq, started } = await meetCall(t, { feedDown: true })
+  const before = ourSeq() // sent as the channel opened; no answer yet
+  c.advance(500)
+  dc("out", P.encodeLanguage(5, "").buffer) // Meet's captions-off goes out after it
+  c.advance(1000)
+  assert.ok(ourSeq() > before, "the stream did not ask again after the off")
+  dc("in", dcReply(before)) // the answer to the request sent before the off; nothing else answers
+  for (let i = 0; i < 10; i++) c.advance(1000)
+  await c.flush()
+  assert.equal(c.overlays.at(-1).updates.at(-1).source !== "feed", true, "the feed counts as live")
+  assert.ok(presses.length >= 1 && presses[0] - started <= 9000, "CC not pressed after the grace: " + rel(presses, started))
+  await leave(c)
+})
+
+test("Meet: the caption channel closing and reopening during silence presses nothing when Meet answers", async (t) => {
+  const { c, presses, ourSeq } = await meetCall(t)
+  const reopened = c.now
+  c.fromPage({ type: "dc-close", label: "captions_v2" })
+  c.fromPage({ type: "dc-open", label: "captions_v2" })
+  const first = ourSeq()
+  c.advance(7000) // Meet answers our first request on the new channel 7 s later, after a retry
+  assert.ok(ourSeq() > first, "the stream did not retry before the answer")
+  c.fromPage({ type: "dc-msg", label: "captions_v2", dir: "in", t: c.now, buf: dcReply(first) })
+  for (let i = 0; i < 13; i++) c.advance(1000)
+  await c.flush()
+  assert.deepEqual(rel(presses, reopened), [], "CC pressed although Meet answered on the reopened channel")
+  await leave(c)
+})
+
+test("Meet: with the feed down, CC turned off again is pressed again 5 s after the last press", async (t) => {
+  const { c, cc, presses, started } = await meetCall(t, { feedDown: true })
+  // Each press shows captions; the user turns them off 2 s later.
+  for (let i = 0; i < 20; i++) {
+    c.advance(1000)
+    if (cc.on && c.now - presses.at(-1) >= 2000) cc.on = false
+  }
+  await c.flush()
+  assert.deepEqual(rel(presses, started).slice(0, 3), [8000, 13000, 18000])
+  await leave(c)
+})
+
+test("a caption region that flickers does not hold back the fallback", async (t) => {
+  {
+    // Meet with the feed down: the page reports captions on for one heartbeat in five.
+    const flicker = (c) => Math.floor(c.now / 1000) % 5 === 0
+    const { c, presses } = await meetCall(t, { feedDown: true, ccSticks: false, captionsOn: flicker })
+    for (let i = 0; i < 60; i++) c.advance(1000)
+    await c.flush()
+    assert.ok(presses.length >= 5, `Meet: ${presses.length} presses in 60 s`)
+    await leave(c)
+  }
+  {
+    // Slack: one heartbeat in two.
+    let presses = 0
+    let c
+    const adapter = { enableCaptions: () => presses++, captionsOn: () => Boolean(c) && Math.floor(c.now / 1000) % 2 === 0 }
+    ;({ c } = await joined({ settings: { autoCaptions: true }, adapter }))
+    for (let i = 0; i < 60; i++) c.advance(1000)
+    await c.flush()
+    assert.ok(presses >= 5, `Slack: ${presses} presses in 60 s`)
+    await leave(c)
+  }
+})
+
+test("a backwards clock step does not hold back the fallback", async () => {
+  let presses = 0
+  const adapter = {
+    id: "google-meet",
+    enableCaptions: () => presses++,
+    createCaptionStream: () => ({ handle() {}, start() {}, stop() {}, tick() {}, active: () => false, languageChanged() {} }),
+  }
+  const { c } = await joined({ adapter, settings: { autoCaptions: true } })
+  c.advance(3000)
+  assert.equal(presses, 0)
+  c.stepClock(-10 * 60 * 1000) // the system clock goes 10 minutes back before the first press
+  for (let i = 0; i < 10; i++) c.advance(1000)
+  assert.ok(presses >= 1, "not pressed within 10 s of the clock step")
   await leave(c)
 })

@@ -100,6 +100,12 @@
     let meetOnOrder = 0 // send order of Meet's latest CC request in our language
     let ourAnsweredOrder = 0 // send order of our latest answered request
     let channel = 0 // bumped on every dc-open/dc-close: timers from an older channel do nothing
+    // Our requests on this channel not answered yet: seq -> { at: send order, lang }. Meet may
+    // answer an earlier one after we retried (and never the retry), so a reply to any of them
+    // counts, if it asked for the language wanted now and went out after Meet's latest
+    // "captions off" (which overrides anything sent before it).
+    const ours = new Map()
+    let meetOffOrder = 0 // send order of Meet's latest "captions off"
 
     function request() {
       // Out of tries with no reply (e.g. a code Meet doesn't take): stop holding back captions
@@ -111,6 +117,8 @@
       ourSend = ++sends
       tries++
       asked = wanted()
+      ours.set(pending, { at: ourSend, lang: asked })
+      if (ours.size > 20) ours.delete(ours.keys().next().value)
       const buf = P.encodeLanguage(pending, asked).buffer
       toPage({ type: "dc-send", label: "captions_v2", buf })
     }
@@ -139,6 +147,7 @@
         if (m.type === "dc-open") {
           open = true
           channel++
+          ours.clear()
           offAt = 0
           quickUntil = 0
           stopped()
@@ -147,6 +156,7 @@
         } else if (m.type === "dc-close") {
           open = false
           channel++
+          ours.clear()
           offAt = 0
           quickUntil = 0
           stopped()
@@ -181,6 +191,7 @@
               quickUntil = Date.now() + QUICK_MS
               offAt = Date.now()
               const offOrder = sends
+              meetOffOrder = sends
               const offChannel = channel
               setTimeout(() => {
                 if (channel !== offChannel) return // the channel closed or reopened since
@@ -195,14 +206,17 @@
           } else {
             const d = P.decodeIncoming(bytes)
             if (!d) return
-            if (d.kind === "reply" && d.seq === pending) {
+            if (d.kind === "reply" && ours.has(d.seq)) {
+              const req = ours.get(d.seq)
+              ours.delete(d.seq)
+              if (!sameLang(req.lang, wanted()) || req.at < meetOffOrder) return
               pending = 0
               tries = 0
               epoch++
               flowing = true
               switching = false
-              answeredSentAt = Math.max(answeredSentAt, ourSend)
-              ourAnsweredOrder = ourSend
+              answeredSentAt = Math.max(answeredSentAt, req.at)
+              ourAnsweredOrder = req.at
             } else if (d.kind === "reply" && meetSent.has(d.seq)) {
               const req = meetSent.get(d.seq)
               meetSent.delete(d.seq)

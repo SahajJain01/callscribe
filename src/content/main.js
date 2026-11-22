@@ -419,9 +419,9 @@
     session = {
       id, tracker: prev ? prev.tracker : new CS.CaptionTracker(), utterances: prev ? prev.utterances : new CS.UtteranceTracker(),
       startedAt: now, callStartedAt: prev ? prev.callStartedAt : now, lastInCall: prev ? prev.lastInCall : now, ccPressedAt: prev ? prev.ccPressedAt : 0, savedAt: 0,
-      // When captions (feed or CC) were first seen off, 0 while on: the CC fallback's grace
-      // counts from here. A new call starts with them off.
-      ccOffSince: prev ? prev.ccOffSince : now,
+      // When the caption feed was first seen down, 0 while it runs (no feed: the session start):
+      // the CC fallback's grace counts from here. A new call starts with it down.
+      feedDownSince: prev ? prev.feedDownSince : now,
       audio: "off", lastCaptionAt: prev ? prev.lastCaptionAt : 0, rec: null, rev: 0, audioSaveFailed: false, transcriptSaveFailed: false, closed: false,
       stored: null, storedRev: 0, skip: prev ? new Set([...(prev.skip || []), ...(prev.stored || []).map(lineKey)]) : null,
     }
@@ -677,16 +677,21 @@
 
     // CC fallback: if the caption feed isn't running, turn CC on and read it off the page.
     // Pressed again every few seconds for as long as CC is off (the user turned it off, the
-    // button wasn't there yet); nothing on the page is hidden or moved. Only once captions have
-    // been off for the grace: the feed stops for the second or so Meet takes to answer a
-    // resubscription (Meet's CC turned off, a language change, the channel reopened), and
-    // pressing then would turn CC back on right after the user turned it off (runtime RT-1).
-    const ccOff = !captionsOn()
-    if (!ccOff) session.ccOffSince = 0
-    else if (!session.ccOffSince) session.ccOffSince = Date.now()
-    if (settings.autoCaptions && adapter.enableCaptions && ccOff) {
-      const now = Date.now()
-      if (now - session.ccOffSince >= (stream ? STREAM_GRACE_MS : 1000) && now - session.ccPressedAt >= CC_RETRY_MS) {
+    // button wasn't there yet); nothing on the page is hidden or moved. Only once the feed has
+    // been down for the grace: it stops while Meet answers a resubscription (Meet's CC turned
+    // off, a language change, the channel reopened), and pressing then would turn CC back on
+    // right after the user turned it off (runtime RT-1). Counted from the feed, not from CC, so
+    // a page caption region that flickers can't hold presses back; without a feed (Slack) it
+    // counts from the session start. A clock stepped back can't hold them back either.
+    const now = Date.now()
+    if (stream) {
+      if (streamActive()) session.feedDownSince = 0
+      else if (!session.feedDownSince) session.feedDownSince = now
+    }
+    if (now < session.feedDownSince) session.feedDownSince = now
+    if (now < session.ccPressedAt) session.ccPressedAt = now
+    if (settings.autoCaptions && adapter.enableCaptions && !captionsOn()) {
+      if (now - session.feedDownSince >= (stream ? STREAM_GRACE_MS : 1000) && now - session.ccPressedAt >= CC_RETRY_MS) {
         session.ccPressedAt = now
         adapter.enableCaptions()
       }
