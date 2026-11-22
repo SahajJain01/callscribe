@@ -13,7 +13,8 @@
 //
 // Every write to the service worker is acknowledged (see post/deliver): failures are retried
 // with backoff, a session's writes wait until its session-start is stored, and session-end is
-// sent only once every earlier write settled, so the last chunk is stored before export.
+// sent only once every earlier write settled, so the last chunk is stored before export. A page
+// that is closing or reloading can't wait: it sends session-end at once, after its last save.
 // Audio or a transcript save that still can't be stored shows as "save failed" in the overlay.
 // A refusal the worker marks closed is final for the whole session: the tab stops sending for it
 // and stops its recorder. closed "deleted" (the user deleted the live call in the popup): the
@@ -503,6 +504,15 @@
     save(s, true)
     // When the call ended: the last time it was seen on screen, or now if the page is closing.
     const at = reason === "left" ? s.lastInCall : Date.now()
+    // An unloading page runs no more timers and gets no 'stopped' from the recorder, so waiting
+    // would mean no session-end at all (lifecycle LC-2). It goes now, right after the last save:
+    // the worker runs a session's writes in the order received, so that save is stored first.
+    // A session whose session-start was never stored has nothing to end.
+    if (reason === "page-closed") {
+      if (s.rec) toPage({ type: "stop", id: s.id })
+      if (s.box.ready && !s.closed) request({ type: "session-end", id: s.id, reason, at }).catch(() => {})
+      return
+    }
     const end = () => drained(s.box).then(() => !s.closed && deliver({ type: "session-end", id: s.id, reason, at }))
     if (!s.rec) return void end()
     // The page posts 'stopped' after the last chunk; finalize once everything before it is stored

@@ -189,7 +189,7 @@ async function finalize(id, reason, at) {
     L.markEnded(cur, { reason, at, now: Date.now(), autoDownload: st.autoDownload, folder: st.folder, base: L.exportBase(fileBase(cur), cur.id) })
   }))
   if (!s) return
-  if (s.tabId) badge(null, s.tabId)
+  await clearBadgeIfIdle(s.tabId, id)
   if (L.needsWork(s)) await runExport(id)
 }
 
@@ -234,6 +234,16 @@ function badge(text, tabId) {
   chrome.action.setBadgeText({ text: text || "", ...(tabId ? { tabId } : {}) }).catch(ignore)
 }
 
+// The badge is per tab, but a tab can hold more than one session: after a reload (or another
+// meeting opened in it) the new session records while the old one is still being ended.
+// Clear it only when no other session of that tab is live (lifecycle LC-1). A failed read
+// clears it, as before, and never holds up the export that follows.
+async function clearBadgeIfIdle(tabId, endedId) {
+  if (!tabId) return
+  const live = (await db.todoSessions().catch(() => [])).some((o) => o.tabId === tabId && !o.endedAt && o.id !== endedId)
+  if (!live) badge(null, tabId)
+}
+
 // closed: the session is over for this tab; the tab stops sending for it (final review M-A).
 // "deleted" (deleted, unknown or another tab's): the tab stops recording that call.
 // "finalized" (already ended, e.g. as stale while the tab slept): it carries on in a new session.
@@ -269,7 +279,7 @@ async function handle(msg, sender) {
       case "delete": {
         const s = await db.getSession(msg.id)
         await serial(msg.id, () => db.deleteSession(msg.id))
-        if (s && s.tabId && !s.endedAt) badge(null, s.tabId)
+        if (s && !s.endedAt) await clearBadgeIfIdle(s.tabId, msg.id)
         return { ok: true }
       }
       case "chunks-for": return { chunks: (await db.getChunks(msg.id)).length }
@@ -321,7 +331,6 @@ async function handle(msg, sender) {
       const s = await db.getSession(msg.id)
       if (!s) return { error: "no such session", fatal: true, closed: "deleted" }
       if (!L.ownsSession(s, sender)) return NOT_YOURS
-      badge(null, tabId)
       await finalize(msg.id, String(msg.reason || "ended"), Number(msg.at))
       return { ok: true }
     }

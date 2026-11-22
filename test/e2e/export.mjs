@@ -24,6 +24,9 @@
 // 12. A call the worker finalised as stale (the tab was frozen past the probe) while the tab
 //     is still in it: once the tab wakes, the rest of the call is recorded into a new session
 //     and exported too; the first export is untouched and the new one holds only the rest.
+// 13. The call tab is reloaded mid-call with audio on (lifecycle LC-1 LC-2): the first session
+//     is ended as page-closed within 5 s and exported; the reloaded page's new session keeps
+//     the tab's REC badge.
 // Usage: node test/e2e/export.mjs   (CALLSCRIBE_EXT=<dir> loads the extension from elsewhere)
 import { spawn, execFileSync } from "node:child_process"
 import fs from "node:fs"
@@ -475,6 +478,39 @@ const cancelNextDownload = () => swEval(`(() => { globalThis.__cancelNext = 1; i
   check(t1.includes("Before the laptop slept") && !t1.includes("After the laptop woke up"), "the first export is untouched: it has the call up to the sleep only")
   check(t2.includes("After the laptop woke up") && !t2.includes("Before the laptop slept"), "the second export has the rest of the call")
   check(fin2 && fin2.export.files.audio && fin2.export.files.audio.state === "complete", "the rest of the call's audio is exported too")
+}
+
+// ---------- 13. the call tab reloaded mid-call (audio on): the first session ends at once
+{
+  console.log("-- call tab reloaded mid-call")
+  const tabD = await openTab()
+  const tabRows = (tabId) => db(`(d, fin) => { const g = d.transaction("sessions").objectStore("sessions").getAll(); g.onsuccess = () => fin(g.result.filter((s) => s.tabId === ${tabId}).map((s) => ({ id: s.id, startedAt: s.startedAt, endedAt: s.endedAt, endReason: s.endReason, texts: (s.utterances || []).map((u) => u.text), chunks: s.audio ? s.audio.chunks : 0, export: s.export }))) }`)
+  const findRow = (text) => db(`(d, fin) => { const g = d.transaction("sessions").objectStore("sessions").getAll(); g.onsuccess = () => { const s = g.result.find((r) => (r.utterances || []).some((u) => u.text === ${JSON.stringify(text)})); fin(s ? { id: s.id, tabId: s.tabId, chunks: s.audio ? s.audio.chunks : 0 } : null) } }`)
+  await tabD.page(`window.__media().then(() => { window.__join(); caption("Alice Nguyen", "Before the reload"); return true })`)
+  const r1 = await waitFor(async () => { const r = await findRow("Before the reload"); return r && r.chunks > 0 && r }, 20000)
+  check(r1, `control: the call is recording with audio (${JSON.stringify(r1)})`)
+  const tabId = r1 && r1.tabId
+  const badgeText = () => swEval(`chrome.action.getBadgeText({ tabId: ${tabId} })`)
+  check(r1 && (await badgeText()) === "REC", "control: the tab shows REC before the reload")
+  const reloadedAt = Date.now()
+  await send("Page.reload", {}, tabD.sessionId)
+  const ended = r1 && await waitFor(async () => { const r = (await tabRows(tabId)).find((x) => x.id === r1.id); return r && r.endedAt && r }, 5000, 200)
+  check(ended && ended.endReason === "page-closed", `the first session is ended as page-closed within 5 s of the reload (${ended ? Math.round((Date.now() - reloadedAt) / 100) / 10 + " s, " + ended.endReason : "still live after 5 s"})`)
+  // The reloaded page joins the call again: a new session in the same tab.
+  for (let i = 0; i < 40 && !((await tabD.page("window.__log || []")) || []).includes("ready"); i++) await sleep(250)
+  await tabD.page(`(window.__join(), caption("Sahaj Jain", "After the reload"), true)`)
+  const r2 = r1 && await waitFor(async () => (await tabRows(tabId)).find((x) => x.id !== r1.id && !x.endedAt && x.texts.includes("After the reload")), 20000)
+  check(r2, `the reloaded tab records into a new live session (${JSON.stringify((await tabRows(tabId)).map((x) => ({ id: x.id, ended: x.endReason || false, texts: x.texts })))})`)
+  const done1 = r1 && await waitFor(async () => { const r = (await tabRows(tabId)).find((x) => x.id === r1.id); return r && r.export && r.export.state === "done" && r }, 30000)
+  const f1 = done1 && done1.export.files
+  check(f1 && f1.transcript.state === "complete" && f1.audio && f1.audio.state === "complete" && fs.existsSync(path.join(outDir, f1.transcript.filename)) && fs.existsSync(path.join(outDir, f1.audio.filename)),
+    `the first session's transcript and audio are exported (${JSON.stringify(f1 && { transcript: f1.transcript.state, audio: f1.audio && f1.audio.state })})`)
+  check(f1 && fs.readFileSync(path.join(outDir, f1.transcript.filename), "utf8").includes("Before the reload"), "the first export holds the call up to the reload")
+  await sleep(10000)
+  const live2 = r2 && (await tabRows(tabId)).find((x) => x.id === r2.id)
+  check(live2 && !live2.endedAt, "control: the second session is still live 10 s later")
+  const text = await badgeText()
+  check(text === "REC", `the tab still shows REC for the second session 10 s later (${JSON.stringify(text)})`)
 }
 
 await send("Browser.close").catch(() => {})

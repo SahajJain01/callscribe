@@ -660,6 +660,55 @@ test("the page answers 'stop' synchronously (recorder never started): session-en
   assert.equal(c.ofType(c.sent, "session-end").length, 1)
 })
 
+// ---- lifecycle LC-2: an unloading page runs microtasks only (no timers, no 'stopped' from MAIN)
+async function closePage(c) {
+  c.win.dispatchEvent(new Event("pagehide"))
+  await c.flush() // microtasks and replies only: no c.advance()
+}
+function assertEndedOnceAfterLastSave(c, id) {
+  const ends = c.ofType(c.sent, "session-end")
+  assert.equal(ends.length, 1, `session-end sent ${ends.length} times`)
+  assert.equal(ends[0].id, id)
+  assert.equal(ends[0].reason, "page-closed")
+  const endAt = c.sent.indexOf(ends[0])
+  const lastSave = c.sent.findLastIndex((m) => m.type === "session-update" && m.id === id)
+  assert.ok(lastSave >= 0 && lastSave < endAt, `session-end (#${endAt}) not after the last session-update (#${lastSave})`)
+}
+
+test("a page closing with audio on sends session-end at once (LC-2)", async () => {
+  const { c, id } = await joined()
+  c.fromPage({ type: "started", id })
+  c.advance(4000) // a few heartbeat saves
+  await c.flush()
+  const saves = c.ofType(c.sent, "session-update").length
+  await closePage(c)
+  assert.deepEqual(c.ofType(c.toPage, "stop").map((m) => m.id), [id], "the recorder is still told to stop")
+  assert.equal(c.ofType(c.sent, "session-update").length, saves + 1, "the transcript is saved one last time")
+  assertEndedOnceAfterLastSave(c, id)
+  // Should the page live on ('stopped', the old 6 s stop timeout): still one session-end.
+  c.fromPage({ type: "stopped", id })
+  c.advance(10000)
+  await c.flush()
+  assertEndedOnceAfterLastSave(c, id)
+})
+
+test("a page closing with audio off sends session-end exactly once (LC-2)", async () => {
+  const { c, id } = await joined({ settings: { recordAudio: false } })
+  await closePage(c)
+  assert.equal(c.ofType(c.toPage, "stop").length, 0)
+  assertEndedOnceAfterLastSave(c, id)
+  c.advance(10000)
+  await c.flush()
+  assertEndedOnceAfterLastSave(c, id)
+})
+
+test("a page closing before its session-start was stored sends no session-end", async () => {
+  const { c } = await joined({ reply: (m) => (m.type === "session-start" ? new Promise(() => {}) : { ok: true }) })
+  await closePage(c)
+  assert.equal(c.ofType(c.sent, "session-start").length, 1, "control: session-start was sent")
+  assert.equal(c.ofType(c.sent, "session-end").length, 0)
+})
+
 // ---- CC fallback: just force CC on and read it; nothing on the page is hidden or moved
 test("CC fallback: captions are never hidden or moved, whatever an old hideCaptions setting says", async () => {
   const { c } = await joined({ settings: { hideCaptions: true }, adapter: { captionContainer: ".captions" } })
