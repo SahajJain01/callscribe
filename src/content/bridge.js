@@ -20,8 +20,18 @@
 // <script>, an SVG script and an inline handler all need an element), at most once per
 // MAIN-world script, and stops listening once the page has content or has loaded.
 //
+// No work in the listener: a MAIN-world listener for TO_PAGE only reads detail (captured
+// getter) and queues the message (a queueMicrotask captured at load; setTimeout 0 if missing);
+// it is handled once the listener has returned. While a listener runs, Chrome sets that world's
+// window.event to the event being dispatched, whose target is the private element. Any
+// page-patchable function called from inside the listener (a Map method, a timer, a promise's
+// species lookup) would let page code read window.event.target and own the channel. The same
+// holds for MAIN-world listeners on CallScribe's other objects (recorder, FileReader): they
+// call only captured natives. Messages keep their order; replies come after send() returns.
+//
 // API (globalThis.CallScribe.bridge, isolated world only):
-//   send(msg)        -> deliver msg ({ type, ... }) to the MAIN world, synchronously
+//   send(msg)        -> deliver msg ({ type, ... }) to the MAIN world. Dispatched at once;
+//                       handled, and answered, from a microtask after send() returns
 //   onMessage(fn)    -> fn(msg) for every message from the MAIN world; returns an unsubscribe fn
 //   connected()      -> true once a MAIN-world script has spoken on the channel
 //

@@ -163,6 +163,7 @@ test("only the first bridge handshake is accepted: a later one (page script) get
   assert.equal(p.contexts.length, 0)
   assert.equal(seen.length, 0)
   p.toPage({ type: "start", id: "s1", includeMic: true }, real)
+  await p.flush()
   p.recorders[0].emit(new Uint8Array([5]))
   await p.flush()
   assert.equal(seen.length, 0, "attacker node received " + JSON.stringify(seen))
@@ -212,6 +213,24 @@ test("start for a new session while another id records: the old recorder is stop
   assert.equal(chunks.at(-1).seq, 0)
 })
 
+// SEC-01: messages are handled after the listener returns (from a microtask), never inside
+// bridge.send, and still in the order they were sent. Here the old session has no recorder in
+// the page (so its 'stopped' is posted as soon as the stop is handled).
+test("stop for one session and start for the next, sent in the same task, are handled in that order", async () => {
+  const p = createPage()
+  p.load("src/page/audio-hook.js")
+  const node = p.connect()
+  const order = []
+  node.addEventListener(p.TO_EXT, (e) => { if (e.detail.type === "stopped" || e.detail.type === "started") order.push(e.detail.type + ":" + e.detail.id) })
+  queueMicrotask(() => order.push("sender's microtask"))
+  p.toPage({ type: "stop", id: "old" })
+  p.toPage({ type: "start", id: "new", includeMic: true })
+  const atOnce = order.slice()
+  await p.flush()
+  assert.deepEqual(atOnce, [], "the page answered synchronously, inside the dispatch")
+  assert.deepEqual(order, ["sender's microtask", "stopped:old", "started:new"])
+})
+
 test("stop is scoped to the session id: a stop for another id is ignored, the right one stops", async () => {
   const p = setup()
   p.toPage({ type: "start", id: "s1", includeMic: true })
@@ -236,10 +255,13 @@ test("pause and resume apply to the owning session only", async () => {
   p.toPage({ type: "start", id: "s1", includeMic: true })
   await p.flush()
   p.toPage({ type: "pause", id: "nope" })
+  await p.flush()
   assert.equal(p.recorders[0].state, "recording")
   p.toPage({ type: "pause", id: "s1" })
+  await p.flush()
   assert.equal(p.recorders[0].state, "paused")
   p.toPage({ type: "resume", id: "s1" })
+  await p.flush()
   assert.equal(p.recorders[0].state, "recording")
 })
 
@@ -399,6 +421,7 @@ test("page-patched MediaRecorder/WebAudio/MediaStream/WebRTC/Blob prototypes and
     p.toPage({ type: "config", id: "s1", includeMic: false })
     p.toPage({ type: "config", id: "s1", includeMic: true })
     p.toPage({ type: "status" })
+    await p.flush()
     remote.end()
     p.advance(3500)
     p.recorders[0].emit(new Uint8Array([1, 2, 3]))
@@ -491,6 +514,7 @@ test("the mic gate can't be opened through patched AudioParam/AudioNode prototyp
   const st = await status(p)
   assert.equal(st.micOn, false)
   p.toPage({ type: "mic", on: true }) // control: the real gate still opens
+  await p.flush()
   assert.equal(gain._gain._v, 1)
 })
 
@@ -519,6 +543,7 @@ test("patched Map/Set prototypes never see the recorder's tracks, nodes or blobs
     p.toPage({ type: "start", id: "s1", includeMic: true })
     p.toPage({ type: "mic", on: true })
     p.toPage({ type: "status" })
+    await p.flush()
     p.recorders[0].emit(new Uint8Array([1]))
     await p.flush()
     p.toPage({ type: "stop", id: "s1" })

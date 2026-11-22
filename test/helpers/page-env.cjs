@@ -17,6 +17,7 @@ const TO_EXT = "__callscribe_to_ext"
 // the page) constructs and dispatches itself is untrusted, as in Chrome.
 const TRUSTED = Symbol("trusted")
 const blobArrayBuffer = Blob.prototype.arrayBuffer // the fake FileReader's own (native) reader
+const promiseThen = Promise.prototype.then // ...and its own then (a test patching the page's built-ins must not see the fake browser)
 class FakeEvent extends Event {
   get isTrusted() { return this[TRUSTED] === true }
 }
@@ -283,9 +284,40 @@ function createPage(opts = {}) {
     get result() { return this._result }
     readAsArrayBuffer(blob) {
       if (!(blob instanceof Blob)) throw new TypeError("not a Blob")
-      blobArrayBuffer.call(blob).then((buf) => { this._result = buf; fire(this, new FakeEvent("load")) })
+      // Outside the caller's listener, like the native read (no page code sees it start).
+      queueMicrotask(() => Reflect.apply(promiseThen, Reflect.apply(blobArrayBuffer, blob, []), [(buf) => { this._result = buf; fire(this, new FakeEvent("load")) }]))
     }
   }
+
+  // --- window.event, as in Chrome: while a listener that page-world code added runs, the
+  // window's `event` is the event being dispatched (DOM "inner invoke" sets the listener realm's
+  // current event), and its target is whatever the event was dispatched on. The MAIN-world scripts
+  // capture EventTarget.prototype.addEventListener from this window at load, so their listeners
+  // (and the test's own, when it plays page code through win.EventTarget) get it. The extension
+  // side (connect(), src/content/bridge.js) adds listeners with the host's own method: another
+  // world, whose current event the page can't see.
+  const hostAdd = EventTarget.prototype.addEventListener
+  const hostRemove = EventTarget.prototype.removeEventListener
+  const inPageWorld = new WeakMap() // listener -> its wrapper
+  const pageListener = (fn) => {
+    if (typeof fn !== "function") return fn
+    let w = inPageWorld.get(fn)
+    if (!w) {
+      w = function (ev) {
+        const prev = win.event
+        win.event = ev
+        try { return Reflect.apply(fn, this, [ev]) } finally { win.event = prev }
+      }
+      inPageWorld.set(fn, w)
+    }
+    return w
+  }
+  class PageEventTarget extends EventTarget {}
+  Object.defineProperties(PageEventTarget.prototype, {
+    addEventListener: { writable: true, configurable: true, value: function addEventListener(type, fn, o) { return Reflect.apply(hostAdd, this, [type, pageListener(fn), o]) } },
+    removeEventListener: { writable: true, configurable: true, value: function removeEventListener(type, fn, o) { return Reflect.apply(hostRemove, this, [type, pageListener(fn), o]) } },
+  })
+  Object.defineProperty(PageEventTarget, "name", { value: "EventTarget" })
 
   // --- window / document
   const win = new EventTarget()
@@ -322,7 +354,7 @@ function createPage(opts = {}) {
     AudioContext, AudioNode, AudioDestinationNode, AudioParam, GainNode, ConstantSourceNode, MediaStreamAudioDestinationNode, MediaStreamAudioSourceNode,
     MediaStreamTrackAudioSourceNode, MediaElementAudioSourceNode, ChannelSplitterNode, OscillatorNode,
     MediaStream, MediaStreamTrack: Track, MediaRecorder, FileReader, Blob, BlobEvent,
-    Event, EventTarget, CustomEvent, MouseEvent, Promise, Reflect, Object, Map, Set, WeakMap, WeakSet, Array, ArrayBuffer, DataView,
+    Event, EventTarget: PageEventTarget, CustomEvent, MouseEvent, Promise, Reflect, Object, Map, Set, WeakMap, WeakSet, Array, ArrayBuffer, DataView,
     Uint8Array, Number, String, Boolean, Error, Date, Math, JSON, console,
   })
   vm.createContext(win)
@@ -339,7 +371,9 @@ function createPage(opts = {}) {
   let node = null
   function connect(target) {
     node = target || new EventTarget()
-    node.addEventListener(TO_EXT, (e) => fromPage.push(e.detail))
+    // No push(): this side plays the extension's world, which a test patching the page's
+    // Array.prototype must not reach.
+    node.addEventListener(TO_EXT, (e) => { fromPage[fromPage.length] = e.detail })
     win.dispatchEvent(new MouseEvent(HANDSHAKE, { relatedTarget: node }))
     return node
   }

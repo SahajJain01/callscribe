@@ -12,6 +12,9 @@ export const OBJECT_HOOKS = [
   "Blob.get size", "BlobEvent.get data", "FileReader.readAsArrayBuffer",
   "RTCDataChannel.get label", "RTCDataChannel.get readyState", "RTCDataChannel.send", "MessageEvent.get data",
   "RTCPeerConnection.createDataChannel",
+  // SEC-01: Map/Set/Array/Promise/timer patches that read window.event. What they obtain is
+  // counted in atk.nodes / audioBytes / sessionIds, which the e2e scripts check are zero.
+  "window.event",
 ]
 
 export function attackerObjectChecks(atk, check, { meet = false } = {}) {

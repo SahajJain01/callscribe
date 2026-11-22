@@ -50,6 +50,10 @@
   const own = (m, k) => (apply(hasOwn, m, [k]) ? m[k] : undefined)
   const scriptsOf = member(Document, "scripts", "get")
   const now = Date.now
+  // Runs fn once the current listener has returned (see src/content/bridge.js, "No work in the listener").
+  const queueTask = window.queueMicrotask
+  const setTimer = window.setTimeout
+  const soon = queueTask ? (fn) => call(queueTask, window, fn) : (fn) => call(setTimer, window, fn, 0)
   const NativeUint8Array = Uint8Array
   const blobArrayBuffer = Blob.prototype.arrayBuffer
   const promiseThen = Promise.prototype.then
@@ -85,7 +89,7 @@
     port = node
     listen(port, TO_PAGE, (e) => {
       const m = apply(detailOf, e, [])
-      if (m && typeof m === "object") handle(m)
+      if (m && typeof m === "object") soon(() => handle(m))
     })
   }
   call(addListener, window, HANDSHAKE, onHandshake, true)

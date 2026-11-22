@@ -1,7 +1,10 @@
 // src/page/render-keepalive.js and src/page/meet-channels.js in a fake page: private channel
-// only, no page-visible globals, no rAF bookkeeping outside calls.
+// only, no page-visible globals, no rAF bookkeeping outside calls. Then all three MAIN-world
+// scripts together: no page code runs while window.event points at the private node (SEC-01).
+// Page replies come from a microtask, so each test flushes before reading them.
 const test = require("node:test")
 const assert = require("node:assert/strict")
+const vm = require("node:vm")
 const { createPage } = require("./helpers/page-env.cjs")
 
 const of = (p, type) => p.fromPage.filter((m) => m.type === type)
@@ -29,7 +32,7 @@ test("render keepalive: outside a call rAF goes straight to the native one, noth
   assert.equal(p.timers.size, 0, "no fallback timers outside a call")
 })
 
-test("render keepalive: a frame requested in a hidden tab before the call is run once the call starts", () => {
+test("render keepalive: a frame requested in a hidden tab before the call is run once the call starts", async () => {
   const { p } = keepalive()
   p.doc._visibility = "hidden"
   let ran = 0
@@ -38,13 +41,15 @@ test("render keepalive: a frame requested in a hidden tab before the call is run
   assert.equal(ran, 0, "no fallback outside a call")
   assert.equal(p.timers.size, 0, "no timers outside a call")
   p.toPage({ type: "render-keepalive", on: true })
+  await p.flush()
   p.advance(600)
   assert.equal(ran, 1)
 })
 
-test("render keepalive: in a call a stalled frame runs from the fallback; the counter is read over the channel", () => {
+test("render keepalive: in a call a stalled frame runs from the fallback; the counter is read over the channel", async () => {
   const { p } = keepalive()
   p.toPage({ type: "render-keepalive", on: true })
+  await p.flush()
   let ran = 0
   p.win.requestAnimationFrame(() => ran++)
   p.advance(600)
@@ -52,26 +57,30 @@ test("render keepalive: in a call a stalled frame runs from the fallback; the co
   p.frame() // a real frame later must not run it again
   assert.equal(ran, 1)
   p.toPage({ type: "keepalive-status" })
+  await p.flush()
   const st = of(p, "keepalive-status").at(-1)
   assert.equal(st.active, true)
   assert.equal(st.fallbacks, 1)
 })
 
-test("render keepalive: a real frame wins and cancels the fallback", () => {
+test("render keepalive: a real frame wins and cancels the fallback", async () => {
   const { p } = keepalive()
   p.toPage({ type: "render-keepalive", on: true })
+  await p.flush()
   let ran = 0
   p.win.requestAnimationFrame(() => ran++)
   p.frame()
   p.advance(600)
   assert.equal(ran, 1)
   p.toPage({ type: "keepalive-status" })
+  await p.flush()
   assert.equal(of(p, "keepalive-status").at(-1).fallbacks, 0)
 })
 
-test("render keepalive: cancelAnimationFrame cancels wrapped frames", () => {
+test("render keepalive: cancelAnimationFrame cancels wrapped frames", async () => {
   const { p } = keepalive()
   p.toPage({ type: "render-keepalive", on: true })
+  await p.flush()
   let ran = 0
   const id = p.win.requestAnimationFrame(() => ran++)
   p.win.cancelAnimationFrame(id)
@@ -83,9 +92,10 @@ test("render keepalive: cancelAnimationFrame cancels wrapped frames", () => {
   assert.equal(ran, 1)
 })
 
-test("render keepalive: turning it off clears fallback timers that were already armed", () => {
+test("render keepalive: turning it off clears fallback timers that were already armed", async () => {
   const { p } = keepalive()
   p.toPage({ type: "render-keepalive", on: true })
+  await p.flush()
   let ran = 0
   p.win.requestAnimationFrame(() => ran++)
   p.advance(600)
@@ -93,6 +103,7 @@ test("render keepalive: turning it off clears fallback timers that were already 
   ran = 0
   p.win.requestAnimationFrame(() => ran++)
   p.toPage({ type: "render-keepalive", on: false })
+  await p.flush()
   p.advance(1000)
   assert.equal(ran, 0, "an armed fallback fired after the call ended")
   p.frame() // the native frame still runs when the tab is drawn
@@ -108,6 +119,7 @@ test("render keepalive: window messages can't switch it on (security M3)", async
   p.advance(1000)
   assert.equal(ran, 0)
   p.toPage({ type: "render-keepalive", on: true }) // control: the private channel does switch it on
+  await p.flush()
   p.win.requestAnimationFrame(() => ran++)
   p.advance(1000)
   assert.equal(ran, 1)
@@ -141,18 +153,20 @@ test("meet channels: dc-send only from the channel; window dc-send is ignored (s
   await p.flush()
   assert.equal(ch.sent.length, 0)
   p.toPage({ type: "dc-send", label: "captions_v2", buf: new Uint8Array([8]).buffer })
+  await p.flush()
   assert.equal(ch.sent.length, 1)
   const sent = of(p, "dc-sent")[0]
   assert.equal(sent.label, "captions_v2")
   assert.equal(sent.ok, true)
 })
 
-test("meet channels: dc-hello reports open channels over the channel", () => {
+test("meet channels: dc-hello reports open channels over the channel", async () => {
   const p = meet()
   const pc = new p.win.RTCPeerConnection()
   pc.createDataChannel("collections")
   p.fromPage.length = 0
   p.toPage({ type: "dc-hello" })
+  await p.flush()
   assert.deepEqual(of(p, "dc-open").map((m) => m.label), ["collections"])
 })
 
@@ -227,4 +241,99 @@ test("meet channels: patched MessageEvent/RTCDataChannel/Date built-ins can't ch
   assert.deepEqual(msgs.map((m) => [m.label, [...new Uint8Array(m.buf)]]), [["captions_v2", [3, 4]], ["collections", [5]]])
   assert.ok(msgs.every((m) => m.t > 1), "timestamps came from a patched Date.now")
   assert.equal(ch.sent.length, 1)
+})
+
+// --- SEC-01: while a MAIN-world listener runs, the page's window.event is the event being
+// dispatched. Page code called synchronously from a listener on the private node could read
+// window.event.target and own the channel. All three scripts together, every page-bound message.
+const PAGE_SCRIPTS = ["src/page/render-keepalive.js", "src/page/audio-hook.js", "src/page/meet-channels.js"]
+
+test("no page-patchable built-in runs while a private-channel event is dispatched (SEC-01)", async () => {
+  const p = createPage({ ctxState: "suspended" })
+  const w = p.win
+  w.location.hostname = "meet.google.com"
+  for (const f of PAGE_SCRIPTS) p.load(f)
+  const node = p.connect()
+  await w.navigator.mediaDevices.getUserMedia({ audio: true })
+  const pc = new w.RTCPeerConnection()
+  pc.createDataChannel("captions_v2")
+  pc.addRemoteTrack(new p.Track("audio"))
+  p.doc._visibility = "hidden"
+  w.requestAnimationFrame(() => {}) // a tracked frame, so switching the keepalive has entries to walk
+  // The page's patches (it runs after our scripts loaded, as any page script does). Each one
+  // records what window.event points at when it is called. The vm has its own intrinsics for
+  // literals ([] and async functions), so both realms' prototypes are patched.
+  const seen = [] // [patch, window.event.target]
+  const calls = {}
+  let busy = false
+  const record = (name) => {
+    if (busy) return
+    busy = true
+    try {
+      calls[name] = (calls[name] || 0) + 1
+      const ev = w.event
+      if (ev && ev.target) seen[seen.length] = [name, ev.target]
+    } finally { busy = false }
+  }
+  const undo = []
+  const patchMethod = (label, proto, key) => {
+    const d = Object.getOwnPropertyDescriptor(proto, key)
+    Object.defineProperty(proto, key, { ...d, value: function () { record(label); return Reflect.apply(d.value, this, arguments) } })
+    undo.push(() => Object.defineProperty(proto, key, d))
+  }
+  const vmProto = (src) => Object.getPrototypeOf(vm.runInContext(src, w))
+  const realms = (host, inVm) => (host === inVm ? [host] : [host, inVm])
+  for (const proto of realms(Map.prototype, vmProto("new Map()"))) for (const k of ["forEach", "get", "set", "has", "delete"]) patchMethod("Map." + k, proto, k)
+  for (const proto of realms(Set.prototype, vmProto("new Set()"))) for (const k of ["forEach", "add", "has", "delete"]) patchMethod("Set." + k, proto, k)
+  for (const proto of realms(Array.prototype, vmProto("[]"))) for (const k of ["forEach", "push"]) patchMethod("Array." + k, proto, k)
+  for (const proto of realms(Promise.prototype, vmProto("Promise.resolve()"))) {
+    patchMethod("Promise.then", proto, "then")
+    const d = Object.getOwnPropertyDescriptor(proto, "constructor")
+    Object.defineProperty(proto, "constructor", { configurable: true, get() { record("Promise.constructor"); return d.value } })
+    undo.push(() => Object.defineProperty(proto, "constructor", d))
+  }
+  for (const k of ["setTimeout", "clearTimeout"]) {
+    const orig = w[k]
+    w[k] = function () { record(k); return Reflect.apply(orig, this, arguments) }
+    undo.push(() => { w[k] = orig })
+  }
+  const perfNow = w.performance.now
+  w.performance.now = function () { record("performance.now"); return Reflect.apply(perfNow, this, arguments) }
+  undo.push(() => { w.performance.now = perfNow })
+  // Control: the page's own event on its own node, with a listener calling a patched built-in.
+  const own = new w.EventTarget()
+  own.addEventListener("x", () => new Map().forEach(() => {}))
+  try {
+    own.dispatchEvent(new w.CustomEvent("x"))
+    const send = (m) => p.toPage(m)
+    send({ type: "render-keepalive", on: true })
+    send({ type: "keepalive-status" })
+    send({ type: "start", id: "s1", includeMic: true })
+    send({ type: "pause", id: "s1" })
+    send({ type: "resume", id: "s1" })
+    send({ type: "config", id: "s1", includeMic: false })
+    send({ type: "config", id: "s1", includeMic: true })
+    send({ type: "mic", on: true })
+    send({ type: "status" })
+    send({ type: "dc-hello" })
+    send({ type: "dc-send", label: "captions_v2", buf: new Uint8Array([8]).buffer })
+    await p.flush()
+    p.recorders[0].emit(new Uint8Array([1, 2, 3]))
+    await p.flush()
+    send({ type: "stop", id: "s1" })
+    send({ type: "render-keepalive", on: false })
+    await p.flush()
+  } finally {
+    undo.reverse().forEach((f) => f())
+  }
+  assert.ok(seen.some(([, t]) => t === own), "control: a patched built-in called from a page listener sees window.event")
+  assert.ok(calls["Promise.constructor"] > 0, "control: start with a suspended AudioContext went through the patched Promise species")
+  for (const type of ["keepalive-status", "started", "paused", "resumed", "status", "dc-open", "dc-sent", "chunk", "stopped"]) {
+    assert.ok(of(p, type).length > 0, "control: no " + type + " reply, so the message wasn't handled")
+  }
+  const leaked = seen.filter(([, t]) => t === node).map(([name]) => name)
+  assert.deepEqual([...new Set(leaked)], [], "page code ran with window.event.target = the private node")
+  // The other listeners on CallScribe's own objects (recorder dataavailable/stop, FileReader load).
+  const ours = seen.filter(([, t]) => p.recorders.includes(t) || t instanceof w.FileReader).map(([name]) => name)
+  assert.deepEqual([...new Set(ours)], [], "page code ran with window.event.target = CallScribe's recorder or reader")
 })

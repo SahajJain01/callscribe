@@ -24,6 +24,8 @@
 // No array iteration, spread or promise chaining touches our objects (those consult
 // patchable built-ins). Events are acted on only when the browser fired them (isTrusted,
 // an unforgeable own property), so dispatchEvent() from page code changes nothing.
+// Channel messages are handled from a microtask once the listener has returned, never inside it
+// (window.event; see src/content/bridge.js, "No work in the listener").
 // What a page script can still do: feed its own media into the call (e.g. a WebRTC connection
 // of its own whose remote audio we record like any other), or stop its own tracks.
 ;(function () {
@@ -67,6 +69,9 @@
   const setTimer = window.setTimeout
   const setRepeat = window.setInterval
   const later = (fn, ms) => call(setTimer, window, fn, ms)
+  // Runs fn once the current listener has returned (see src/content/bridge.js, "No work in the listener").
+  const queueTask = window.queueMicrotask
+  const soon = queueTask ? (fn) => call(queueTask, window, fn) : (fn) => later(fn, 0)
   const noop = () => {}
   const promiseThen = Promise.prototype.then
   const settle = (p) => { try { call(promiseThen, p, noop, noop) } catch {} }
@@ -151,7 +156,7 @@
     port = node
     listen(port, TO_PAGE, (e) => {
       const m = apply(detailOf, e, [])
-      if (m && typeof m === "object") handle(m)
+      if (m && typeof m === "object") soon(() => handle(m))
     })
   }
   listen(window, HANDSHAKE, onHandshake, true)

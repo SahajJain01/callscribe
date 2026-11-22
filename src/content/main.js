@@ -485,7 +485,7 @@
     // The page posts 'stopped' after the last chunk; finalize once everything before it is stored
     // (or after a timeout: the worker still takes chunks that arrive later, until it exports).
     // The waiter is in place before 'stop' goes out: with no live recorder the page answers
-    // 'stopped' at once, from inside toPage.
+    // 'stopped' right away (from a microtask, just after toPage returns).
     let finished = false
     const finish = () => {
       if (finished) return
