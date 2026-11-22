@@ -183,6 +183,10 @@
    * differ in one token in ten inside it (a re-recognised word), never at its start or end.
    * "Unknown…" and "You" match any speaker, and so do "Bob" and "Bob (Acme)"; the kept line shows
    * the fuller name. Sorted by start; extra fields are kept; the inputs are not changed.
+   * A long page line (one person's long turn with CC on, past LONG_PAIR_CELLS) is not aligned
+   * against its near feed lines joined: each feed line is found inside it (alignInPage), and the
+   * page tokens they match are what the feed holds, so a pass costs time linear in its length.
+   * stats (optional): { cells }, the alignment work done (see align).
    */
   const NEAR_MS = 3000
   const anyone = (s) => !s || /^unknown/i.test(s) || s === "You"
@@ -198,13 +202,20 @@
     return a
   }
   // Token keys of a line, remembered: the same finished lines are compared on every save.
+  // A text this long is mostly a page line still growing (one person's long turn, CC on): each
+  // pass brings a new version, so it never enters the caches below; only its last few versions'
+  // keys are kept, first in first out.
+  const LONG_TEXT = 2000
   const keyCache = new Map()
+  const longKeys = new Map()
   function lineKeys(text) {
-    let k = keyCache.get(text)
+    const cache = text.length > LONG_TEXT ? longKeys : keyCache
+    let k = cache.get(text)
     if (!k) {
-      if (keyCache.size >= 8192) keyCache.clear()
+      if (cache === longKeys && longKeys.size >= 16) longKeys.delete(longKeys.keys().next().value)
+      if (cache === keyCache && keyCache.size >= 8192) keyCache.clear()
       k = keys(text)
-      keyCache.set(text, k)
+      cache.set(text, k)
     }
     return k
   }
@@ -213,11 +224,16 @@
   /**
    * Which of a's tokens b holds, in order: a's index -> index into b, or -1. Only runs of at
    * least two tokens that run together in both count (one token when a line has only one).
+   * stats (optional): { cells }, increased by the size of each alignment computed.
+   * earliest: end the match at the first token of b where all of it is reached. Within a window
+   * of a long line, a's last word ("the", "we") is otherwise taken from a later copy of it in the
+   * window, which cuts it off from the run it ends.
    */
-  function align(a, b) {
+  function align(a, b, stats, earliest) {
     const n = a.length, m = b.length
     const at = new Int32Array(n).fill(-1)
     if (!n || !m || n * m > MAX_CELLS) return at
+    if (stats) stats.cells += n * m
     const w = m + 1
     const dp = new Uint32Array((n + 1) * w)
     for (let i = 1; i <= n; i++) {
@@ -225,8 +241,10 @@
         dp[i * w + j] = a[i - 1] === b[j - 1] ? dp[(i - 1) * w + j - 1] + 1 : Math.max(dp[(i - 1) * w + j], dp[i * w + j - 1])
       }
     }
+    let end = m
+    if (earliest) while (end > 0 && dp[n * w + end - 1] === dp[n * w + m]) end--
     const pairs = []
-    for (let i = n, j = m; i > 0 && j > 0;) {
+    for (let i = n, j = end; i > 0 && j > 0;) {
       if (a[i - 1] === b[j - 1] && dp[i * w + j] === dp[(i - 1) * w + j - 1] + 1) {
         pairs.push([i - 1, j - 1])
         i--
@@ -256,23 +274,92 @@
     return miss <= Math.floor(n / 10)
   }
   // Alignments remembered: the overlay and every save compare the same finished lines again.
+  // Not for long texts (see LONG_TEXT): a growing line would fill it with versions of itself.
   const alignCache = new Map()
-  function alignTexts(aText, bTexts) {
-    const id = aText + "\u0000" + bTexts.join("\u0001")
-    let r = alignCache.get(id)
+  function alignTexts(aText, bTexts, stats) {
+    const cacheable = aText.length <= LONG_TEXT && bTexts.every((t) => t.length <= LONG_TEXT)
+    const id = cacheable ? aText + "\u0000" + bTexts.join("\u0001") : ""
+    let r = cacheable ? alignCache.get(id) : undefined
     if (!r) {
-      if (alignCache.size >= 4096) alignCache.clear()
       const b = [].concat(...bTexts.map(lineKeys))
-      r = { at: align(lineKeys(aText), b), length: b.length }
-      alignCache.set(id, r)
+      r = { at: align(lineKeys(aText), b, stats), length: b.length }
+      if (cacheable) {
+        if (alignCache.size >= 4096) alignCache.clear()
+        alignCache.set(id, r)
+      }
     }
     return r
   }
-  function holdsText(aText, bText) {
-    const r = alignTexts(aText, [bText])
+  function holdsText(aText, bText, stats) {
+    // Too few tokens in b to hold a (more than one in ten of a's would be missing): no need to align.
+    const n = lineKeys(aText).length
+    if (lineKeys(bText).length < n - Math.floor(n / 10)) return false
+    const r = alignTexts(aText, [bText], stats)
     return holds(r.at, r.length)
   }
-  function mergeSources(feed, dom) {
+  /**
+   * Finding a short line inside a much longer one (a feed line in one person's long page line).
+   * Aligning against all of the long line would cost its whole length for every short line, and
+   * the in-order match would scatter the short line's common words ("the", "to") over it. So
+   * the short line's token pairs vote for where it starts in the long line (a pair index built
+   * once per long line per pass), and it is aligned inside a window there only. Starts within
+   * one vote of the best go to the one closest to where the previous short line ended.
+   */
+  const muchLonger = (n, m) => m > 4 * n + 32
+  function pairIndex(b) {
+    const idx = new Map()
+    for (let j = 0; j + 1 < b.length; j++) {
+      const pair = b[j] + "\u0000" + b[j + 1]
+      const at = idx.get(pair)
+      if (at) at.push(j)
+      else idx.set(pair, [j])
+    }
+    return idx
+  }
+  function alignInside(a, b, idx, cursor, stats) {
+    const n = a.length
+    const at = new Int32Array(n).fill(-1)
+    const votes = new Map()
+    for (let i = 0; i + 1 < n; i++) {
+      const hits = idx.get(a[i] + "\u0000" + a[i + 1])
+      if (hits) for (const j of hits) votes.set(j - i, (votes.get(j - i) || 0) + 1)
+    }
+    if (!votes.size) return at // no pair in common: nothing is held
+    let best = 0
+    for (const v of votes.values()) best = Math.max(best, v)
+    let start = 0, dist = Infinity
+    for (const [s, v] of votes) {
+      if (v >= best - 1 && Math.abs(s - cursor) < dist) {
+        start = s
+        dist = Math.abs(s - cursor)
+      }
+    }
+    const lo = Math.max(0, start - (n + 8)), hi = Math.min(b.length, start + 2 * n + 9)
+    const w = align(a, b.slice(lo, hi), stats, true)
+    for (let i = 0; i < n; i++) if (w[i] >= 0) at[i] = w[i] + lo
+    return at
+  }
+  // Which of the tokens of the line aText the page line holds (indexes into page.keys): inside
+  // a window when the page line is much longer, else against all of it. page: { text, keys,
+  // idx, cursor }, cursor = where the previous line's match ended.
+  function alignInPage(aText, page, stats) {
+    const a = lineKeys(aText)
+    let at
+    if (muchLonger(a.length, page.keys.length)) {
+      if (!page.idx) page.idx = pairIndex(page.keys)
+      at = alignInside(a, page.keys, page.idx, page.cursor, stats)
+    } else {
+      at = alignTexts(aText, [page.text], stats).at
+    }
+    let end = -1
+    for (const j of at) end = Math.max(end, j)
+    if (end >= 0) page.cursor = end + 1
+    return at
+  }
+  // Above this many cells (page tokens x near feed tokens) a page line is not aligned against its
+  // near feed lines joined: each feed line is looked for inside it instead (alignInPage).
+  const LONG_PAIR_CELLS = 40000
+  function mergeSources(feed, dom, stats) {
     feed = feed || []
     dom = dom || []
     if (!dom.length) return feed.slice()
@@ -301,18 +388,49 @@
         continue
       }
       near.reverse() // start order: the near feed lines read as one run of speech
-      const { at, length } = alignTexts(d.text, near.map((f) => f.text))
-      if (holds(at, length)) {
+      // A long page line (one person's long turn): each near feed line is looked for inside it,
+      // and the page tokens they match are the ones the feed holds. Otherwise the page line is
+      // aligned against the near feed lines read as one run. A line has no more tokens than
+      // characters, so most lines are seen to be short without counting their tokens.
+      const pageOf = () => ({ text: d.text, keys: lineKeys(d.text), idx: null, cursor: 0 })
+      let page = null
+      let nearTokens = 0
+      if (d.text.length * near.reduce((s, f) => s + f.text.length, 0) > LONG_PAIR_CELLS) {
+        page = pageOf()
+        nearTokens = near.reduce((s, f) => s + lineKeys(f.text).length, 0)
+      }
+      let inPage = null
+      let held, owner
+      if (page && page.keys.length * nearTokens > LONG_PAIR_CELLS) {
+        inPage = near.map((f) => alignInPage(f.text, page, stats))
+        const cover = new Int32Array(page.keys.length).fill(-1)
+        inPage.forEach((at, x) => { for (const j of at) if (j >= 0) cover[j] = x })
+        held = holds(cover, nearTokens)
+        owner = (j) => cover[j]
+      } else {
+        const { at, length } = alignTexts(d.text, near.map((f) => f.text), stats)
+        held = holds(at, length)
+        let byToken = null // joined feed token -> its near feed line, built only if needed
+        owner = (i) => {
+          if (!byToken) {
+            byToken = []
+            near.forEach((f, x) => { for (let k = lineKeys(f.text).length; k > 0; k--) byToken.push(x) })
+          }
+          return at[i] >= 0 ? byToken[at[i]] : -1
+        }
+      }
+      if (held) {
         // The feed has all of it. The feed lines holding it take the page's name if fuller.
         // A feed line already carrying this person's name owns the page line: then no unnamed
         // line is renamed (it may be someone else saying the same words). An unnamed line takes
         // the name only if it overlaps the page line in time and no other name was given to it.
-        const named = near.find((f) => !anyone(f.speaker) && sameName(f.speaker, d.speaker) && holdsText(d.text, f.text))
-        const owners = named ? [named] : []
+        const named = near.find((f) => !anyone(f.speaker) && sameName(f.speaker, d.speaker) && holdsText(d.text, f.text, stats))
+        const owners = new Set(named ? [named] : [])
         if (!named) {
-          const owner = []
-          near.forEach((f, x) => { for (let k = lineKeys(f.text).length; k > 0; k--) owner.push(x) })
-          for (const j of at) if (j >= 0 && !owners.includes(near[owner[j]])) owners.push(near[owner[j]])
+          for (let i = 0, n = lineKeys(d.text).length; i < n; i++) {
+            const x = owner(i)
+            if (x >= 0) owners.add(near[x])
+          }
         }
         for (const f of owners) {
           const current = rename.has(f) ? rename.get(f) : f.speaker
@@ -324,12 +442,13 @@
       }
       // The page line has speech the feed lacks: keep it whole, drop the feed lines it holds.
       let speaker = d.speaker
-      for (const f of near) {
-        const r = alignTexts(f.text, [d.text])
-        if (!holds(r.at, r.length)) continue
+      if (!page) page = pageOf()
+      near.forEach((f, x) => {
+        const at = inPage ? inPage[x] : alignInPage(f.text, page, stats)
+        if (!holds(at, page.keys.length)) return
         dropped.add(f)
         speaker = fuller(speaker, f.speaker)
-      }
+      })
       kept.push(speaker === d.speaker ? d : { ...d, speaker })
     }
     const out = []

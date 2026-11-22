@@ -263,12 +263,18 @@
     for (let i = a.length - 1; i >= 0; i--) if (!sameLine(a[i], b[i])) return false
     return true
   }
+  // With CC on while the feed works, both views change on every caption update (about 4 times a
+  // second): the overlay then re-merges at most this often and shows the last merge in between.
+  // Saves always merge the latest state.
+  const OVERLAY_MERGE_MS = 1000
   function overlayLines(s) {
     const feed = s.utterances.view()
     const page = s.tracker.view()
     const m = linesMemo
     if (m && m.s === s && sameView(m.feed, feed) && sameView(m.page, page)) return m.lines
-    linesMemo = { s, feed, page, lines: CS.mergeSources(feed, page) }
+    const now = Date.now()
+    if (m && m.s === s && feed.length && page.length && now - m.at < OVERLAY_MERGE_MS) return m.lines
+    linesMemo = { s, feed, page, at: now, lines: CS.mergeSources(feed, page) }
     return linesMemo.lines
   }
   function overlayState() {

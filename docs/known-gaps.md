@@ -29,7 +29,11 @@ These were found or deferred during the November 2026 audit and fixes (0.3.0). N
 - **Clock changes.** Sleep and clock changes aren't mapped onto a monotonic clock, so timestamps can be off across a sleep or a system clock change (lifecycle audit M2, a redesign). A backwards clock step can no longer give a negative duration.
 - **Storage is not incremental.** Each save rewrites the whole transcript (lifecycle audit M3, a redesign). The 30-day retention bounds how much is kept.
 - **Long calls, scrolled back.** If the user scrolls the expanded overlay all the way back on a call of about 2,000 lines, a line inserted or dropped near the top re-renders every row below it, a 70–100 ms hitch. The fix is to trim rows far below the view while not following the latest line, or to detect a single splice (`src/content/overlay.js`).
-- **Very long calls.** A cold `mergeSources` run takes about 33–43 ms at 2,000–3,000 lines per source. It only recurs when its alignment cache (4,096 entries) clears. Watch it on calls longer than about 3 hours.
+- **Very long calls.** The transcript is not merged incrementally: every save (each 3 s) and every overlay refresh after a caption change merges the whole call again.
+  - With Meet's CC on while the feed works, the overlay re-merges at most once a second; with one source only, on every change.
+  - A pass costs about 5–11 ms warm at 1,000–3,000 lines per source (measured on a busy 8-core machine).
+  - Past about 4,100 page lines with feed lines near them (5–6 hours with CC on), the 4,096-entry alignment cache overflows within one pass, so every pass is cold: about 200 ms at 10,000 lines per source.
+  - One person's long turn with CC on is one growing page line. Each feed line is looked for only in a window of it, so a pass grows linearly with the turn: about 6 ms at 1,000–1,400 words, 12 ms at 3,000, 40 ms at 4,500 (first pass). Its versions are not cached, so the heap stays flat (+7 MB after a 30-minute monologue).
 - **Same short word from two people right as the feed dies.** Suppose Meet's caption feed has just stopped and an unidentified speaker says the same short word as a named person a moment later, e.g. "Yes". The word is exported once.
 - **"Save again" after a cancelled audio download** also saves the transcript a second time, as `… (1).md`.
 - **Transcript header after a late audio save.** If the audio save fails and a later retry succeeds, the transcript header still says "Audio backup: not saved".

@@ -435,6 +435,41 @@ test("merged overlay lines follow every change: new text, finality, names, page 
   assert.deepEqual(last().map((l) => [l.text, l.live]), [["hello", false], [row.text, false]], "page row stayed live")
 })
 
+// RT-3 (audit 2026-11-22): with Meet's CC on while the feed works, both views change on every
+// caption update; the overlay must not re-merge the whole transcript 4 times a second.
+test("with page captions and the feed both live, the overlay re-merges at most once a second", async () => {
+  const merge = require("../src/shared/merge.js")
+  const real = merge.mergeSources
+  let calls = 0
+  merge.mergeSources = (...a) => { calls++; return real(...a) }
+  try {
+    const f = feedAdapter()
+    const { c } = await joined({ adapter: f.adapter })
+    f.hooks.state = c.state
+    c.state.feed = true
+    c.state.container = { nodeName: "DIV", isConnected: true }
+    const row = { key: {}, speaker: "Sam", text: "" }
+    f.hooks.rows = () => [row]
+    c.advance(1000)
+    const words = []
+    const say = (k) => {
+      words.push("word" + k)
+      const text = words.join(" ")
+      f.hooks.onUtterance({ id: 1, version: k + 1, text, device: "d1", final: false })
+      row.text = text
+      childObservers(c)[0].fire()
+    }
+    for (let k = 0; k < 8; k++) { say(k); c.advance(250) } // both sources live before counting
+    calls = 0
+    for (let k = 8; k < 48; k++) { say(k); c.advance(250) } // 10 s, an update every 250 ms
+    assert.ok(calls <= 14, `${calls} merges in 10 s`)
+    const lines = c.overlays.at(-1).updates.at(-1).lines
+    assert.ok(lines.length >= 1, "the overlay shows no lines")
+  } finally {
+    merge.mergeSources = real
+  }
+})
+
 // ---- final review M-A: a final refusal for the whole session ends it quietly in the tab
 const GONE = { error: "session deleted", fatal: true, closed: "deleted" }
 
