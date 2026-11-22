@@ -18,9 +18,9 @@ name is a short call id, so two calls never share a file name.
 The audio file covers the call from the moment its recorder started. Switching "Record audio
 backup" off mid-call leaves silence in the file for that span: none of the call's audio or your
 microphone is captured while it's off. The recorder keeps running and records silence, so the
-file still grows a little, and the transcript's times keep matching the file. If audio was turned on after the call
-began, the file starts then, and the transcript header says how far into the call (e.g.
-`starts 00:12:00 into the call: subtract that from the times below`).
+file still grows a little, and the transcript's times keep matching the file. If audio was
+turned on after the call began, the file starts then, and the transcript header says how far
+into the call (e.g. `starts 00:12:00 into the call: subtract that from the times below`).
 
 ## Install
 

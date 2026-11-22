@@ -92,7 +92,7 @@
     // So: remember when each Meet request was sent, and when Meet's off is answered after a
     // later-sent request was already answered, that later request was overridden: ask again.
     // (A send counter, not a clock: ours can go out in the same millisecond as Meet's off.)
-    const meetSent = new Map() // Meet's request seq -> { off, at: send order }
+    const meetSent = new Map() // Meet's request seq -> { off, lang, at: send order }
     let sends = 0 // send order of every language request seen (ours and Meet's)
     let ourSend = 0 // send order of our pending request
     let answeredSentAt = 0 // newest send order among answered requests
