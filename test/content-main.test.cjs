@@ -465,9 +465,44 @@ test("with page captions and the feed both live, the overlay re-merges at most o
     assert.ok(calls <= 14, `${calls} merges in 10 s`)
     const lines = c.overlays.at(-1).updates.at(-1).lines
     assert.ok(lines.length >= 1, "the overlay shows no lines")
+    // Updates stop (at every phase of the 1 s merge window): the latest text reaches the overlay
+    // within 1,100 ms.
+    for (let burst = 1, k = 48; burst <= 4; burst++) {
+      for (let b = 0; b < burst; b++, k++) { say(k); c.advance(250) }
+      const latest = words.join(" ")
+      c.advance(850) // 1,100 ms after the last update
+      const shown = c.overlays.at(-1).updates.at(-1).lines
+      assert.ok(shown.some((l) => l.text === latest), `stopped after ${burst} more updates: latest text not shown 1,100 ms later: ${JSON.stringify(shown.map((l) => l.text.slice(-20)))}`)
+    }
   } finally {
     merge.mergeSources = real
   }
+})
+
+test("a backwards clock step does not freeze the overlay lines", async () => {
+  const f = feedAdapter()
+  const { c } = await joined({ adapter: f.adapter })
+  f.hooks.state = c.state
+  c.state.feed = true
+  c.state.container = { nodeName: "DIV", isConnected: true }
+  const row = { key: {}, speaker: "Sam", text: "" }
+  f.hooks.rows = () => [row]
+  c.advance(1000)
+  const words = []
+  const say = (k) => {
+    words.push("word" + k)
+    const text = words.join(" ")
+    f.hooks.onUtterance({ id: 1, version: k + 1, text, device: "d1", final: false })
+    row.text = text
+    childObservers(c)[0].fire()
+  }
+  for (let k = 0; k < 8; k++) { say(k); c.advance(250) }
+  c.stepClock(-60000) // the system clock goes back a minute; both sources keep changing
+  for (let k = 8; k < 20; k++) { say(k); c.advance(250) }
+  const latest = words.join(" ")
+  c.advance(1100)
+  const shown = c.overlays.at(-1).updates.at(-1).lines
+  assert.ok(shown.some((l) => l.text === latest), `overlay frozen after the clock step: ${JSON.stringify(shown.map((l) => l.text.slice(-20)))}`)
 })
 
 // ---- final review M-A: a final refusal for the whole session ends it quietly in the tab

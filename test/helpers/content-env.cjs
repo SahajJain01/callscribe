@@ -29,9 +29,11 @@ function createContent(opts = {}) {
     }
     now = end
   }
+  // skew: the wall clock (Date) stepped away from the timer clock (a system clock change).
+  let skew = 0
   const FakeDate = class extends Date {
-    constructor(...a) { if (a.length) super(...a); else super(now) }
-    static now() { return now }
+    constructor(...a) { if (a.length) super(...a); else super(now + skew) }
+    static now() { return now + skew }
   }
 
   // --- the page and the call app
@@ -152,6 +154,7 @@ function createContent(opts = {}) {
 
   return {
     state, adapter, micEl, doc, head, win, toPage, fromPage, sent, runtime, chrome, overlays, observers, errors, advance, flush, setSettings, ofType,
+    stepClock: (ms) => { skew += ms },
     get now() { return now },
   }
 }

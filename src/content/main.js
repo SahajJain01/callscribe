@@ -264,7 +264,8 @@
     return true
   }
   // With CC on while the feed works, both views change on every caption update (about 4 times a
-  // second): the overlay then re-merges at most this often and shows the last merge in between.
+  // second): the overlay then re-merges at most this often and shows the last merge in between,
+  // with a refresh due when the window ends so the latest text shows once updates stop.
   // Saves always merge the latest state.
   const OVERLAY_MERGE_MS = 1000
   function overlayLines(s) {
@@ -273,7 +274,15 @@
     const m = linesMemo
     if (m && m.s === s && sameView(m.feed, feed) && sameView(m.page, page)) return m.lines
     const now = Date.now()
-    if (m && m.s === s && feed.length && page.length && now - m.at < OVERLAY_MERGE_MS) return m.lines
+    if (m && m.s === s && feed.length && page.length && now >= m.at && now - m.at < OVERLAY_MERGE_MS) {
+      if (!overlayTimer) {
+        overlayTimer = setTimeout(() => {
+          overlayTimer = 0
+          syncOverlay()
+        }, m.at + OVERLAY_MERGE_MS - now)
+      }
+      return m.lines
+    }
     linesMemo = { s, feed, page, at: now, lines: CS.mergeSources(feed, page) }
     return linesMemo.lines
   }

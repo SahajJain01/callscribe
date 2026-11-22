@@ -96,12 +96,12 @@ test("200 passes over a growing turn", () => {
   assert.ok(stats.cells <= 200 * 250000, `${stats.cells} alignment cells in 200 passes`)
 })
 
-test("a 600-character Japanese turn both sources hold is exported from the feed only", () => {
+test("a 3,000-character Japanese turn both sources hold is exported from the feed only", () => {
   const rand = prng(6)
   const chars = "のはがをにてでですますこれそれ私たち会議明日今日問題確認資料予定時間話しました思いますけど".split("")
   const toks = []
   let sentence = 8 + Math.floor(rand() * 13)
-  while (toks.length < 600) {
+  while (toks.length < 3000) {
     let c = rand() < 0.35 ? "のはがをにてで"[Math.floor(rand() * 7)] : chars[Math.floor(rand() * chars.length)]
     if (--sentence === 0) {
       c += "。"
@@ -110,11 +110,11 @@ test("a 600-character Japanese turn both sources hold is exported from the feed 
     toks.push(c)
   }
   const { feed, page } = turn(toks, { joiner: "" })
-  assert.equal(feed.length, 50)
+  assert.equal(feed.length, 250)
   const out = mergeSources(feed, [page])
   assert.equal(pageKept(out, page), false, "the page line is exported next to the feed lines that hold it")
-  assert.equal(feedKept(out), 50)
-  assert.equal(out.length, 50)
+  assert.equal(feedKept(out), 250)
+  assert.equal(out.length, 250)
 })
 
 test("a 12-word feed line inside a 150-word page line with a tail is dropped", () => {
@@ -124,5 +124,110 @@ test("a 12-word feed line inside a 150-word page line with a tail is dropped", (
     const feed = [{ speaker: "Alice", device: "d1", text: words.slice(at, at + 12).join(" "), start: at * 400, end: (at + 12) * 400 }]
     const out = mergeSources(feed, [page])
     assert.deepEqual(out.map((l) => l.text), [page.text], `feed line at word ${at} exported twice`)
+  }
+})
+
+// Fix round 1 (task-2 review): speech the feed lacks is never lost, voting is bounded, a page
+// token is used once, a windowed match does not reach back before the previous line's match.
+
+// Feed lines: 12-word slices of the words keep(i) says the feed has; a skipped word ends a line.
+function feedOf(words, keep) {
+  const feed = []
+  let cur = []
+  const flush = () => {
+    if (cur.length) feed.push({ speaker: "Alice", device: "d1", text: cur.map((i) => words[i]).join(" "), start: cur[0] * 400, end: (cur.at(-1) + 1) * 400 })
+    cur = []
+  }
+  for (let i = 0; i < words.length; i++) {
+    if (!keep(i)) { flush(); continue }
+    cur.push(i)
+    if (cur.length === 12) flush()
+  }
+  flush()
+  return feed
+}
+const pageOf = (words) => ({ speaker: "Alice", text: words.join(" "), start: 0, end: words.length * 400 })
+// Every word of the turn, in order, somewhere in the output (the page line whole, or the feed).
+function keepsEveryWord(out, page) {
+  assert.ok(pageKept(out, page), "the page line was dropped: speech only it holds is lost")
+}
+
+for (const [size, gap] of [[2000, 40], [3000, 288]]) {
+  test(`a ${size.toLocaleString("en")}-word turn with ${gap} consecutive words missing from the feed keeps the page line`, () => {
+    const words = prose(size, 11)
+    const mid = size / 2
+    const feed = feedOf(words, (i) => i < mid || i >= mid + gap)
+    const page = pageOf(words)
+    const out = mergeSources(feed, [page])
+    keepsEveryWord(out, page)
+    assert.equal(feedKept(out), 0, "feed lines the kept page line holds are exported twice")
+  })
+}
+
+const EXTRA = "Zorbu quimpa telvex and the narvo stilk we brandor plumix orvent glim.".split(" ")
+for (const [size, path] of [[150, "joined"], [2000, "long"]]) {
+  test(`a ${size.toLocaleString("en")}-word turn where the page line has one extra 12-word sentence keeps the page line (${path} path)`, () => {
+    const words = prose(size, 12)
+    const mid = size / 2
+    const feed = feedOf(words, () => true)
+    const page = pageOf(words.slice(0, mid).concat(EXTRA, words.slice(mid)))
+    const out = mergeSources(feed, [page])
+    keepsEveryWord(out, page)
+  })
+}
+
+test("one re-recognised word in a 2,000-word turn the feed holds still drops the page line", () => {
+  const words = prose(2000, 13)
+  const feed = feedOf(words, () => true)
+  const page = pageOf(words)
+  const x = 80
+  const fw = feed[x].text.split(" ")
+  fw[6] = "zzqx"
+  feed[x] = { ...feed[x], text: fw.join(" ") }
+  const out = mergeSources(feed, [page])
+  assert.equal(pageKept(out, page), false, "a re-recognised word kept the page line")
+  assert.equal(feedKept(out), feed.length)
+})
+
+for (const [label, toks] of [
+  ["3,000 repeats of one word", Array(3000).fill("yeah")],
+  ['"thank you very much" x 750', Array(750).fill("thank you very much".split(" ")).flat()],
+]) {
+  test(`${label}, both sources: no speech twice, bounded voting`, () => {
+    const { feed, page } = turn(toks)
+    const stats = { cells: 0, votes: 0 }
+    const out = mergeSources(feed, [page], stats)
+    assert.equal(pageKept(out, page), false, "the page line is exported next to the feed lines that hold it")
+    assert.equal(feedKept(out), feed.length)
+    assert.ok(stats.votes > 0, "no votes counted")
+    assert.ok(stats.votes <= 200000, `${stats.votes} votes in one pass`)
+    assert.ok(stats.cells <= 600000, `${stats.cells} alignment cells in one pass`)
+  })
+}
+
+test("a sentence said twice that the page line holds once is exported twice in total", () => {
+  for (const size of [150, 1000, 3000]) {
+    const words = prose(size, 21)
+    const tail = "and that is really all from me for today folks".split(" ")
+    const page = pageOf(words.concat(tail))
+    const feed = feedOf(words, () => true)
+    const at = Math.floor(size / 2)
+    const said = words.slice(at, at + 12).join(" ")
+    feed.push({ speaker: "Alice", device: "d2", text: said, start: page.end - 2000, end: page.end })
+    const out = mergeSources(feed, [page])
+    const times = out.reduce((n, l) => n + l.text.split(said).length - 1, 0)
+    assert.equal(times, 2, `${size} words: the sentence is exported ${times} times`)
+  }
+})
+
+test("a growing turn both sources hold drops the page line on every pass", () => {
+  const words = prose(2500, 41)
+  for (const [from, to] of [[1400, 1440], [2140, 2160]]) {
+    for (let n = from; n <= to; n += 2) {
+      const { feed, page } = turn(words.slice(0, n))
+      const out = mergeSources(feed, [page])
+      assert.equal(pageKept(out, page), false, `${n} words: the page line is kept`)
+      assert.equal(feedKept(out), feed.length, `${n} words: feed lines dropped`)
+    }
   }
 })

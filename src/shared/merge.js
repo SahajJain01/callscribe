@@ -180,7 +180,9 @@
    * "Holds all of" compares tokens in order (longest common subsequence) and counts only runs of
    * two or more tokens, so scattered shared words, or shared characters in scripts without
    * spaces (character pairs, in effect), don't make different speech the same. A long line may
-   * differ in one token in ten inside it (a re-recognised word), never at its start or end.
+   * differ in one token in ten inside it (a re-recognised word), never at its start or end and
+   * never more than three tokens in a row (a missing sentence is not a re-recognised word).
+   * A page token is used once: a feed line saying again what an earlier one matched is kept.
    * "Unknown…" and "You" match any speaker, and so do "Bob" and "Bob (Acme)"; the kept line shows
    * the fuller name. Sorted by start; extra fields are kept; the inputs are not changed.
    * A long page line (one person's long turn with CC on, past LONG_PAIR_CELLS) is not aligned
@@ -225,11 +227,12 @@
    * Which of a's tokens b holds, in order: a's index -> index into b, or -1. Only runs of at
    * least two tokens that run together in both count (one token when a line has only one).
    * stats (optional): { cells }, increased by the size of each alignment computed.
-   * earliest: end the match at the first token of b where all of it is reached. Within a window
-   * of a long line, a's last word ("the", "we") is otherwise taken from a later copy of it in the
-   * window, which cuts it off from the run it ends.
+   * endFrom (windows of a long line): end the match at the first token of b, from this index on,
+   * where all of it is reached. Otherwise a's last word ("the", "we") is taken from a later copy
+   * of it in the window, which cuts it off from the run it ends; and from this index on, so a
+   * line said again ("and to") is not matched to an earlier copy inside the previous line.
    */
-  function align(a, b, stats, earliest) {
+  function align(a, b, stats, endFrom) {
     const n = a.length, m = b.length
     const at = new Int32Array(n).fill(-1)
     if (!n || !m || n * m > MAX_CELLS) return at
@@ -242,7 +245,11 @@
       }
     }
     let end = m
-    if (earliest) while (end > 0 && dp[n * w + end - 1] === dp[n * w + m]) end--
+    if (endFrom !== undefined) {
+      const full = dp[n * w + m]
+      end = Math.min(m, Math.max(1, endFrom + 1))
+      while (end < m && dp[n * w + end] < full) end++
+    }
     const pairs = []
     for (let i = n, j = end; i > 0 && j > 0;) {
       if (a[i - 1] === b[j - 1] && dp[i * w + j] === dp[(i - 1) * w + j - 1] + 1) {
@@ -262,15 +269,22 @@
     }
     return at
   }
-  // Does b hold all of a? Up to one token in ten may differ inside a, never its first or last.
+  // Does b hold all of a? Up to one token in ten may differ inside a, never its first or last,
+  // and never more than MAX_MISS_RUN in a row: the allowance is for re-recognised words, not for a
+  // missing sentence (lost speech is worse than a repeated fragment).
   // A line of one or two tokens is only held by one about as short ("No." is not inside a long line).
+  const MAX_MISS_RUN = 3
   function holds(at, bLength) {
     const n = at.length
     if (!n) return true
     if (n <= 2 && bLength > n + 2) return false
     if (at[0] < 0 || at[n - 1] < 0) return false
-    let miss = 0
-    for (let i = 0; i < n; i++) if (at[i] < 0) miss++
+    let miss = 0, run = 0
+    for (let i = 0; i < n; i++) {
+      if (at[i] >= 0) run = 0
+      else if (++run > MAX_MISS_RUN) return false
+      else miss++
+    }
     return miss <= Math.floor(n / 10)
   }
   // Alignments remembered: the overlay and every save compare the same finished lines again.
@@ -304,7 +318,23 @@
    * the short line's token pairs vote for where it starts in the long line (a pair index built
    * once per long line per pass), and it is aligned inside a window there only. Starts within
    * one vote of the best go to the one closest to where the previous short line ended.
+   * A pair found more than PAIR_COMMON times in the long line (a repetitive row: "yeah yeah",
+   * laughter, a recogniser loop) votes only with its occurrences within VOTE_BAND of that cursor,
+   * and only once per short line however often the short line repeats it, so a pass stays
+   * bounded. stats.votes counts the votes cast.
    */
+  const PAIR_COMMON = 16
+  const VOTE_BAND = (n) => 4 * n + 64
+  // First index of the sorted list at or after x.
+  function lowerBound(list, x) {
+    let lo = 0, hi = list.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (list[mid] < x) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
   const muchLonger = (n, m) => m > 4 * n + 32
   function pairIndex(b) {
     const idx = new Map()
@@ -320,10 +350,25 @@
     const n = a.length
     const at = new Int32Array(n).fill(-1)
     const votes = new Map()
+    const band = VOTE_BAND(n)
+    let cast = 0
+    const seen = new Set()
     for (let i = 0; i + 1 < n; i++) {
-      const hits = idx.get(a[i] + "\u0000" + a[i + 1])
-      if (hits) for (const j of hits) votes.set(j - i, (votes.get(j - i) || 0) + 1)
+      const pair = a[i] + "\u0000" + a[i + 1]
+      const hits = idx.get(pair)
+      if (!hits) continue
+      let from = 0, to = hits.length
+      if (to > PAIR_COMMON) {
+        // A common pair said again in the short line ("yeah yeah yeah") votes once.
+        if (seen.has(pair)) continue
+        seen.add(pair)
+        from = lowerBound(hits, cursor - band)
+        to = lowerBound(hits, cursor + band + 1)
+      }
+      for (let h = from; h < to; h++) votes.set(hits[h] - i, (votes.get(hits[h] - i) || 0) + 1)
+      cast += to - from
     }
+    if (stats) stats.votes = (stats.votes || 0) + cast
     if (!votes.size) return at // no pair in common: nothing is held
     let best = 0
     for (const v of votes.values()) best = Math.max(best, v)
@@ -335,7 +380,7 @@
       }
     }
     const lo = Math.max(0, start - (n + 8)), hi = Math.min(b.length, start + 2 * n + 9)
-    const w = align(a, b.slice(lo, hi), stats, true)
+    const w = align(a, b.slice(lo, hi), stats, start + n - 1 - lo)
     for (let i = 0; i < n; i++) if (w[i] >= 0) at[i] = w[i] + lo
     return at
   }
@@ -441,11 +486,20 @@
         continue
       }
       // The page line has speech the feed lacks: keep it whole, drop the feed lines it holds.
+      // A page token is used once: a feed line matching only tokens an earlier feed line already
+      // matched is the same words said again, which the page line holds once, so it is kept.
       let speaker = d.speaker
       if (!page) page = pageOf()
+      const used = new Uint8Array(page.keys.length)
       near.forEach((f, x) => {
         const at = inPage ? inPage[x] : alignInPage(f.text, page, stats)
-        if (!holds(at, page.keys.length)) return
+        let fresh = false
+        for (const j of at) {
+          if (j < 0) continue
+          if (!used[j]) fresh = true
+          used[j] = 1
+        }
+        if (!fresh || !holds(at, page.keys.length)) return
         dropped.add(f)
         speaker = fuller(speaker, f.speaker)
       })
