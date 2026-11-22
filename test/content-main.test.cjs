@@ -1098,3 +1098,19 @@ test("a backwards clock step does not hold back the fallback", async () => {
   assert.ok(presses >= 1, "not pressed within 10 s of the clock step")
   await leave(c)
 })
+
+test("Meet: a reply from a closed channel does not mark the new channel's feed live", async (t) => {
+  const { c, dc, presses, ourSeq, started } = await meetCall(t, { feedDown: true })
+  const old = ourSeq() // asked as the channel opened; no answer yet
+  c.advance(500)
+  c.fromPage({ type: "dc-close", label: "captions_v2" })
+  c.fromPage({ type: "dc-open", label: "captions_v2" })
+  assert.equal(ourSeq(), old + 1, "the new channel was not asked")
+  c.advance(500)
+  dc("in", dcReply(old)) // the old channel's reply arrives; the new request is never answered
+  for (let i = 0; i < 10; i++) c.advance(1000)
+  await c.flush()
+  assert.notEqual(c.overlays.at(-1).updates.at(-1).source, "feed", "the feed counts as live")
+  assert.ok(presses.length >= 1 && presses[0] - started <= 9000, "CC not pressed after the grace: " + rel(presses, started))
+  await leave(c)
+})

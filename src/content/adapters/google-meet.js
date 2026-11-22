@@ -103,9 +103,9 @@
     // Our requests on this channel not answered yet: seq -> { at: send order, lang }. Meet may
     // answer an earlier one after we retried (and never the retry), so a reply to any of them
     // counts, if it asked for the language wanted now and went out after Meet's latest
-    // "captions off" (which overrides anything sent before it).
+    // "captions off" or CC request in another language (either overrides anything sent before it).
     const ours = new Map()
-    let meetOffOrder = 0 // send order of Meet's latest "captions off"
+    let overrideOrder = 0 // send order of Meet's latest "captions off" or other-language request
 
     function request() {
       // Out of tries with no reply (e.g. a code Meet doesn't take): stop holding back captions
@@ -178,6 +178,7 @@
                 switching = false // the live subscription is in our language now (review M2)
               } else {
                 // Meet's CC wants another language: ours wins, ask again.
+                overrideOrder = sends
                 switching = true
                 flowing = false
                 pending = 0
@@ -191,7 +192,7 @@
               quickUntil = Date.now() + QUICK_MS
               offAt = Date.now()
               const offOrder = sends
-              meetOffOrder = sends
+              overrideOrder = sends
               const offChannel = channel
               setTimeout(() => {
                 if (channel !== offChannel) return // the channel closed or reopened since
@@ -209,7 +210,7 @@
             if (d.kind === "reply" && ours.has(d.seq)) {
               const req = ours.get(d.seq)
               ours.delete(d.seq)
-              if (!sameLang(req.lang, wanted()) || req.at < meetOffOrder) return
+              if (!sameLang(req.lang, wanted()) || req.at < overrideOrder) return
               pending = 0
               tries = 0
               epoch++

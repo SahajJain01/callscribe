@@ -346,3 +346,34 @@ test("captions in another language don't confirm the feed while we switch", () =
     Date.now = realNow
   }
 })
+
+test("Meet: a late reply to a request sent before Meet's CC asked for another language does not end the switch back", (t) => {
+  // Our request A is outstanding when Meet's CC asks for fr-FR; we ask again (C). The server
+  // applies A, then C (a duplicate: no reply), then Meet's fr-FR: A's reply arrives after fr-FR
+  // went out. Meet's request overrode A, so its reply must not end the switch back to ours.
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 })
+  const got = []
+  const sent = []
+  const st = meet.createCaptionStream({ toPage: (m) => sent.push(m), onUtterance: (u) => got.push(u.text), onName: () => {}, language: () => "en-US" })
+  let at = 0
+  const msg = (dir, buf) => st.handle({ type: "dc-msg", label: "captions_v2", dir, t: (at += 100), buf })
+  const requests = () => sent.filter((m) => m.type === "dc-send").map((m) => P.decodeOutgoing(new Uint8Array(m.buf)))
+  st.handle({ type: "dc-open", label: "captions_v2" })
+  st.start()
+  const a = requests().at(-1)
+  msg("out", P.encodeLanguage(4, "fr-FR").buffer) // Meet's CC asks for another language
+  assert.equal(requests().length, 2, "ours was not asked for again")
+  msg("in", reply(a.seq)) // A applied first (answered), C a duplicate (no reply)...
+  msg("in", reply(4)) // ...then Meet's fr-FR
+  msg("in", tagged(1, 1, "bonjour", "fr-FR", true))
+  assert.deepEqual(got, [], "captions in Meet's language recorded: the switch back ended")
+  t.mock.timers.tick(5000)
+  st.tick()
+  const d = requests().at(-1)
+  assert.equal(requests().length, 3, "the stream did not ask again")
+  assert.equal(d.lang, "en-US")
+  msg("in", reply(d.seq))
+  msg("in", tagged(2, 1, "hello", "en-US", true))
+  assert.deepEqual(got, ["hello"])
+  assert.ok(st.active())
+})
