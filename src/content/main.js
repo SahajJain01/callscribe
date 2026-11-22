@@ -233,7 +233,8 @@
     : null
   const streamActive = () => Boolean(stream && stream.active())
   const captionsOn = () => streamActive() || adapter.captionsOn()
-  // Give the feed this long to start before falling back to turning CC on.
+  // Give the feed this long to start, or to come back after it stopped, before falling back to
+  // turning CC on.
   const STREAM_GRACE_MS = 8000
   const CC_RETRY_MS = 5000
   if (stream) toPage({ type: "dc-hello" })
@@ -417,6 +418,9 @@
     session = {
       id, tracker: prev ? prev.tracker : new CS.CaptionTracker(), utterances: prev ? prev.utterances : new CS.UtteranceTracker(),
       startedAt: now, callStartedAt: prev ? prev.callStartedAt : now, lastInCall: prev ? prev.lastInCall : now, ccPressedAt: prev ? prev.ccPressedAt : 0, savedAt: 0,
+      // When captions (feed or CC) were first seen off, 0 while on: the CC fallback's grace
+      // counts from here. A new call starts with them off.
+      ccOffSince: prev ? prev.ccOffSince : now,
       audio: "off", lastCaptionAt: prev ? prev.lastCaptionAt : 0, rec: null, rev: 0, audioSaveFailed: false, transcriptSaveFailed: false, closed: false,
       stored: null, storedRev: 0, skip: prev ? new Set([...(prev.skip || []), ...(prev.stored || []).map(lineKey)]) : null,
     }
@@ -433,6 +437,10 @@
     watchMute(true)
     // Keep the page applying caption updates even when the tab isn't drawn (see render-keepalive.js).
     toPage({ type: "render-keepalive", on: true })
+    // Ask for a reply: render-keepalive.js answers on every site, so the private channel shows as
+    // up even when nothing else here gets one (Slack with audio recording off has no recorder,
+    // and no caption feed). onPageMessage ignores the answer (runtime RT-2).
+    toPage({ type: "keepalive-status" })
     reconcileRecorder()
     stream && stream.start()
     observe()
@@ -659,10 +667,16 @@
 
     // CC fallback: if the caption feed isn't running, turn CC on and read it off the page.
     // Pressed again every few seconds for as long as CC is off (the user turned it off, the
-    // button wasn't there yet); nothing on the page is hidden or moved.
-    if (settings.autoCaptions && adapter.enableCaptions && !captionsOn()) {
+    // button wasn't there yet); nothing on the page is hidden or moved. Only once captions have
+    // been off for the grace: the feed stops for the second or so Meet takes to answer a
+    // resubscription (Meet's CC turned off, a language change, the channel reopened), and
+    // pressing then would turn CC back on right after the user turned it off (runtime RT-1).
+    const ccOff = !captionsOn()
+    if (!ccOff) session.ccOffSince = 0
+    else if (!session.ccOffSince) session.ccOffSince = Date.now()
+    if (settings.autoCaptions && adapter.enableCaptions && ccOff) {
       const now = Date.now()
-      if (now - session.startedAt > (stream ? STREAM_GRACE_MS : 1000) && now - session.ccPressedAt >= CC_RETRY_MS) {
+      if (now - session.ccOffSince >= (stream ? STREAM_GRACE_MS : 1000) && now - session.ccPressedAt >= CC_RETRY_MS) {
         session.ccPressedAt = now
         adapter.enableCaptions()
       }

@@ -77,13 +77,24 @@ function createContent(opts = {}) {
   // --- private channel to the MAIN world
   const toPage = []
   const bridgeListeners = new Set()
+  // connected(): like bridge.js, true once any page message was seen. The fake page answers
+  // "keepalive-status" from a microtask, as render-keepalive.js does on every site; other
+  // replies come from the test (fromPage). opts.pageDead: the MAIN-world scripts never answer
+  // (the private channel is dead), so unless the test sends something connected() stays false.
+  let pageSeen = false
   const bridge = {
-    send(msg) { toPage.push(JSON.parse(JSON.stringify(msg, (k, v) => (v instanceof ArrayBuffer ? { bytes: v.byteLength } : v)))); return true },
+    send(msg) {
+      toPage.push(JSON.parse(JSON.stringify(msg, (k, v) => (v instanceof ArrayBuffer ? { bytes: v.byteLength } : v))))
+      if (msg && msg.type === "keepalive-status" && !opts.pageDead) queueMicrotask(() => fromPage({ type: "keepalive-status", active: true, fallbacks: 0, pending: 0 }))
+      return true
+    },
     onMessage(fn) { bridgeListeners.add(fn); return () => bridgeListeners.delete(fn) },
-    // opts.pageDead: the MAIN-world scripts never answered (the private channel is dead).
-    connected: () => !opts.pageDead,
+    connected: () => pageSeen,
   }
-  const fromPage = (msg) => { for (const fn of [...bridgeListeners]) fn(msg) }
+  const fromPage = (msg) => {
+    pageSeen = true
+    for (const fn of [...bridgeListeners]) fn(msg)
+  }
 
   // --- chrome.*
   const sent = []
@@ -154,6 +165,8 @@ function createContent(opts = {}) {
 
   return {
     state, adapter, micEl, doc, head, win, toPage, fromPage, sent, runtime, chrome, overlays, observers, errors, advance, flush, setSettings, ofType,
+    // The fake timers, for code loaded outside the vm (e.g. the real Meet caption stream).
+    setTimeout, clearTimeout,
     stepClock: (ms) => { skew += ms },
     get now() { return now },
   }

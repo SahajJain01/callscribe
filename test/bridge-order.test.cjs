@@ -96,3 +96,26 @@ test("after DOMContentLoaded the bridge stops answering handshake requests", asy
   p.win.dispatchEvent(new Event("__callscribe_bridge_ready"))
   assert.equal(seen.length, 0)
 })
+
+test("Slack huddle with audio recording off: the messages a session starts with get an answer, so the link counts as up (runtime RT-2)", async () => {
+  // What main.js sends to the page when a huddle starts with \"Record audio\" off.
+  const { createContent } = require("./helpers/content-env.cjs")
+  const c = createContent({ settings: { recordAudio: false }, muted: false })
+  await c.flush()
+  c.state.inCall = true
+  c.advance(1000)
+  await c.flush()
+  const sent = c.toPage.slice()
+  assert.ok(sent.length, "main.js sent nothing")
+  assert.equal(c.ofType(sent, "start").length, 0, "a recorder was started with audio off")
+  // Slack's page: render-keepalive and audio-hook, no meet-channels.
+  const p = createPage()
+  p.load("src/page/render-keepalive.js")
+  p.load("src/page/audio-hook.js")
+  p.load("src/content/bridge.js")
+  for (const m of sent) p.win.CallScribe.bridge.send(m)
+  await p.flush()
+  assert.ok(p.win.CallScribe.bridge.connected(), "no page script answered: " + JSON.stringify(sent.map((m) => m.type)))
+  c.state.inCall = false
+  c.advance(6000)
+})

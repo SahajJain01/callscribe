@@ -772,3 +772,119 @@ test("dead page link: no warning when the page scripts answer", async () => {
   assert.notEqual(c.overlays.at(-1).updates.at(-1).pageLinkDead, true)
   await leave(c)
 })
+
+test("Slack with audio recording off: no dead-link warning (runtime RT-2)", async () => {
+  // Nothing the page sends for a huddle without audio asks for a reply but keepalive-status.
+  const { c } = await joined({ settings: { recordAudio: false }, muted: false })
+  c.advance(6000)
+  await c.flush()
+  assert.equal(c.overlays.at(-1).updates.at(-1).pageLinkDead, false)
+  await leave(c)
+})
+
+// ---- CC fallback with the real Meet caption stream (runtime RT-1): CC is pressed only after the
+// feed has been down for the grace, not while Meet answers a resubscription.
+const P = require("../src/shared/meet-proto.js")
+require("../src/shared/languages.js")
+require("../src/content/adapters/google-meet.js")
+const meetAdapter = globalThis.CallScribe.adapters.find((a) => a.id === "google-meet")
+const pv = (n) => { const o = []; while (n > 127) { o.push((n % 128) | 128); n = Math.floor(n / 128) } o.push(n); return o }
+const pld = (f, b) => [(f << 3) | 2, ...pv(b.length), ...b]
+const pvi = (f, n) => [(f << 3) | 0, ...pv(n)]
+const dcCaption = (id, v, text, dev) => new Uint8Array(pld(1, pld(1, [...pvi(1, id), ...pvi(2, v), ...pld(3, [...pvi(2, 1), ...pld(3, [...Buffer.from(text)]), ...pld(6, [...Buffer.from(dev)])])]))).buffer
+const dcReply = (seq) => new Uint8Array(pld(1, pld(2, [...pvi(1, seq), ...pld(3, [])]))).buffer
+
+// A Meet call with the feed live after 40 s without speech. The stream (loaded outside the vm)
+// runs on the env's fake clock and timers until the test ends.
+async function meetCall(t, opts = {}) {
+  const realNow = Date.now
+  const realSetTimeout = globalThis.setTimeout
+  const presses = []
+  const cc = { on: false }
+  const c = createContent({
+    settings: { autoCaptions: true, ...(opts.settings || {}) },
+    adapter: {
+      id: "google-meet", name: "Google Meet", createCaptionStream: meetAdapter.createCaptionStream,
+      captionsOn: () => cc.on, enableCaptions: () => { presses.push(c.now); cc.on = true },
+    },
+  })
+  Date.now = () => c.now
+  globalThis.setTimeout = c.setTimeout
+  t.after(() => { Date.now = realNow; globalThis.setTimeout = realSetTimeout })
+  const dc = (dir, buf) => c.fromPage({ type: "dc-msg", label: "captions_v2", dir, t: c.now, buf })
+  // Our request's seq: every request the stream sends counts up from 100001.
+  const ourSeq = () => 100000 + c.ofType(c.toPage, "dc-send").length
+  await c.flush()
+  c.state.inCall = true
+  c.advance(1000)
+  c.fromPage({ type: "dc-open", label: "captions_v2" })
+  dc("in", dcReply(ourSeq())) // our request answered: the feed flows
+  if (opts.meetCc) {
+    dc("out", P.encodeLanguage(4, "en-US").buffer) // the user has Meet's CC on too, same language
+    cc.on = true
+    dc("in", dcReply(4))
+  }
+  dc("in", dcCaption(1, 1, "hello there", "spaces/s/devices/1"))
+  c.advance(40000)
+  await c.flush()
+  assert.equal(presses.length, 0, "CC pressed while the feed was live")
+  return { c, cc, dc, presses, ourSeq }
+}
+
+test("Meet: CC turned off after 40 s of silence is not pressed back on when the feed answers", async (t) => {
+  const { c, cc, dc, presses, ourSeq } = await meetCall(t, { meetCc: true })
+  const off = c.now
+  dc("out", P.encodeLanguage(5, "").buffer) // the user turns CC off in Meet
+  cc.on = false
+  c.advance(200)
+  dc("in", dcReply(5)) // Meet's off applied
+  c.advance(1100) // our resubscription went out 300 ms after the off; its reply comes 1 s later
+  assert.ok(ourSeq() > 100001, "the stream did not ask again")
+  dc("in", dcReply(ourSeq()))
+  for (let i = 0; i < 20; i++) c.advance(1000)
+  await c.flush()
+  assert.deepEqual(presses.map((at) => at - off), [], "CC pressed while Meet answered the resubscription")
+  assert.equal(c.overlays.at(-1).updates.at(-1).source, "feed")
+  await leave(c)
+})
+
+test("Meet: with the feed down after CC goes off, CC is pressed after 8 s and then every 5 s", async (t) => {
+  const { c, cc, dc, presses } = await meetCall(t, { meetCc: true })
+  const off = c.now
+  dc("out", P.encodeLanguage(5, "").buffer) // the user turns CC off in Meet; nothing answers again
+  cc.on = false
+  const by = (s) => presses.filter((at) => at - off <= s * 1000).length
+  const ccOff = () => { cc.on = false } // CC is turned off again after each press
+  for (let i = 0; i < 19; i++) {
+    c.advance(1000)
+    ccOff()
+  }
+  await c.flush()
+  assert.equal(by(7), 0, "pressed within the grace: " + presses.map((at) => at - off))
+  assert.equal(by(9), 1, "not pressed after the grace: " + presses.map((at) => at - off))
+  assert.equal(by(19), 3, "not pressed every 5 s: " + presses.map((at) => at - off))
+  await leave(c)
+})
+
+test("Meet: a caption-language change during silence presses nothing when Meet answers", async (t) => {
+  const { c, dc, presses, ourSeq } = await meetCall(t)
+  const before = ourSeq()
+  const changed = c.now
+  await c.setSettings({ captionLang: "vi-VN" }) // e.g. picked in the overlay
+  assert.equal(ourSeq(), before + 1, "the new language was not asked for")
+  c.advance(1200) // Meet answers a little over a second later
+  dc("in", dcReply(ourSeq()))
+  for (let i = 0; i < 20; i++) c.advance(1000)
+  await c.flush()
+  assert.deepEqual(presses.map((at) => at - changed), [], "CC pressed while Meet answered the language change")
+  await leave(c)
+})
+
+test("Slack: the first CC press still comes about a second into the huddle", async () => {
+  let presses = 0
+  const { c } = await joined({ settings: { autoCaptions: true }, adapter: { enableCaptions: () => presses++ } })
+  assert.equal(presses, 0, "pressed as the huddle was seen")
+  c.advance(1000)
+  assert.equal(presses, 1, "no press a second into the huddle")
+  await leave(c)
+})
