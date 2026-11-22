@@ -62,3 +62,40 @@ test("an utterance starting well after the live one is not a copy", () => {
   tr.add({ id: 2, version: 1, text: "We did.", device: "d" })
   assert.equal(tr.snapshot().length, 2)
 })
+
+// Folding is eager, so a new id that only opens like a live line is folded at first; once the two
+// texts turn out to be different speech, the copy is split off again (audit TR-03).
+const play = (seq) => {
+  const tr = new UtteranceTracker(() => 0)
+  for (const [t, id, version, text, final] of seq) tr.add({ id, version, text, final, device: "d", epoch: 1 }, t)
+  return tr
+}
+
+test("a short sentence and the next one that opens with the same word are two lines", () => {
+  const tr = play([
+    [0, 3, 1, "I.", false], [300, 3, 2, "I think.", false], [700, 3, 3, "I think so.", false],
+    [1500, 4, 1, "I.", false], [1800, 4, 2, "I mean.", false], [2200, 4, 3, "I mean we could ship it.", false],
+    [2300, 3, 4, "I think so.", true], [3500, 4, 4, "I mean we could ship it on Friday.", true],
+  ])
+  assert.deepEqual(texts(tr), ["I think so.", "I mean we could ship it on Friday."])
+  assert.equal(tr.twins, 0)
+  assert.deepEqual(tr.snapshot().map((e) => e.start), [0, 1500])
+})
+
+test("a late revision of the older utterance does not replace the newer sentence", () => {
+  const tr = play([
+    [0, 5, 1, "So.", false], [900, 6, 1, "So.", false], [1300, 6, 2, "So the plan is to ship.", false],
+    [2000, 6, 3, "So the plan is to ship on Friday.", true], [2100, 5, 2, "Sorry, so.", true],
+  ])
+  assert.deepEqual(texts(tr), ["Sorry, so.", "So the plan is to ship on Friday."])
+  assert.deepEqual(tr.snapshot().map((e) => e.start), [0, 900])
+})
+
+test("a copy split off during a revision is folded back", () => {
+  const tr = play([
+    [0, 1, 1, "I think so and", false], [200, 2, 1, "I think", false], [400, 1, 2, "I thought so and then", false],
+    [500, 2, 2, "Eye fought", false], [900, 2, 3, "I thought so and then we left.", true],
+    [950, 1, 3, "I thought so and then we left.", true],
+  ])
+  assert.deepEqual(texts(tr), ["I thought so and then we left."])
+})

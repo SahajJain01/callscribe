@@ -618,6 +618,34 @@
     while (i < a.length && a[i] === b[i]) i++
     return i
   }
+  // One letter string holds the other's beginning (or they are equal).
+  const prefixRelated = (a, b) => commonPrefix(a, b) === Math.min(a.length, b.length)
+
+  // Two texts under one line's ids are different speech, not copies of one: neither holds the
+  // other's beginning, the shorter has 2+ tokens and the longer 4+, and at most half the shorter
+  // one's tokens recur in order in the longer one.
+  function differentSpeech(x, y) {
+    if (prefixRelated(ck(x), ck(y))) return false
+    let a = keys(x), b = keys(y)
+    if (a.length > b.length) [a, b] = [b, a]
+    if (a.length < 2 || b.length < 4) return false
+    let p = 0
+    while (p < a.length && a[p] === b[p]) p++
+    if (p * 2 > a.length) return false
+    return (p + lcsLength(a.slice(p), b.slice(p))) * 2 <= a.length
+  }
+
+  // Length of the longest common subsequence of two token lists.
+  function lcsLength(a, b) {
+    let row = new Array(b.length + 1).fill(0)
+    for (let i = 0; i < a.length; i++) {
+      const next = [0]
+      for (let j = 0; j < b.length; j++) next[j + 1] = a[i] === b[j] ? row[j] + 1 : Math.max(row[j + 1], next[j])
+      row = next
+    }
+    return row[b.length]
+  }
+
   // A non-final utterance cut off by a stream restart is continued by the new stream within this long.
   const RESTART_CONTINUE_MS = 15000
   // Copies of one utterance under two ids start this close together.
@@ -647,19 +675,14 @@
       const epoch = u.epoch || 0
       const key = `${epoch}|${u.device}|${u.id}`
       const e = this.byKey.get(key)
-      if (e && e.twin) {
-        // A line fed under two ids: each id keeps its own versions, and the lagging one may not
-        // shorten the line.
+      if (e && e.keys) {
+        // A line fed under two ids: each id keeps its own versions and text (see _twinUpdate).
+        // An id with no record was retired when a new stream carried the line on.
+        if (!e.keys.has(key)) return
         const last = this.versions.get(key) || 0
         if (u.version < last) return
         this.versions.set(key, u.version)
-        if (u.final) e.final = true
-        const a = ck(e.text), b = ck(text)
-        if (text && text !== e.text && !(b.length < a.length && commonPrefix(a, b) === b.length)) {
-          e.text = text
-          e.end = t
-          this.dirty = true
-        }
+        this._twinUpdate(e, key, text, !!u.final, u.version, epoch, t)
         return
       }
       if (e) {
@@ -678,6 +701,7 @@
           e.end = t
           this.dirty = true
         }
+        if (e.splitFrom && text) this._refold(e, key)
         return
       }
       if (!text) return
@@ -691,25 +715,31 @@
         if (ck(text).length >= ck(cont.text).length) cont.text = text
         cont.end = t
         this.dirty = true
+        if (cont.keys) {
+          // The old stream's ids are dead: the new id alone carries the line on.
+          cont.keys = new Map([[key, { text, first: cont.start, final: !!u.final }]])
+          this.versions.set(key, u.version)
+        } else if (cont.splitFrom) this._refold(cont, key)
         return
       }
       // The same utterance under a second id (seen live 2026-11-12, trigger unknown): fold it in.
+      // Folding is eager; _twinUpdate splits the id off again if its text turns out to be other speech.
       const twin = this._twin(u.device, text, t)
       if (twin) {
-        if (!twin.twin) {
-          twin.twin = true
-          for (const [k, x] of this.byKey) if (x === twin) this.versions.set(k, twin.version)
+        if (!twin.keys) {
+          twin.keys = new Map()
+          const current = `${twin.epoch}|`
+          for (const [k, x] of this.byKey) {
+            if (x !== twin || !k.startsWith(current)) continue
+            this.versions.set(k, twin.version)
+            twin.keys.set(k, { text: twin.text, first: twin.start, final: twin.final })
+          }
         }
         this.byKey.set(key, twin)
         this.versions.set(key, u.version)
+        twin.keys.set(key, { text, first: t, final: !!u.final })
         this.twins++
-        if (u.final) twin.final = true
-        const a = ck(twin.text), b = ck(text)
-        if (b.length > a.length) {
-          twin.text = text
-          twin.end = t
-          this.dirty = true
-        }
+        this._twinUpdate(twin, key, text, !!u.final, u.version, epoch, t)
         return
       }
       if (!this.unnamed.has(u.device)) this.unnamed.set(u.device, this.unnamed.size + 1)
@@ -745,6 +775,74 @@
         if (n >= 1 && commonPrefix(a, b) === n) return e
       }
       return undefined
+    }
+
+    // An update under one id of a line fed under several. The id's own text is recorded; if it is
+    // different speech from another id's text, the id leaves the line (_split). Otherwise it
+    // replaces the line's text when it carries the line on, or when it is no shorter prefix of it
+    // and has at least half as many letters (a lagging copy never shortens the line, and a stray
+    // short revision never wipes out a long sentence).
+    _twinUpdate(e, key, text, final, version, epoch, t) {
+      const rec = e.keys.get(key)
+      rec.final = rec.final || final
+      if (text) rec.text = text
+      if (text && e.keys.size > 1) {
+        for (const [k, o] of e.keys) if (k !== key && differentSpeech(text, o.text)) return this._split(e, key, version, epoch, t)
+      }
+      e.final = [...e.keys.values()].some((r) => r.final)
+      const a = ck(e.text), b = ck(text)
+      if (text && text !== e.text && (e.keys.size === 1 || b.startsWith(a) || (!a.startsWith(b) && 2 * b.length >= a.length))) {
+        e.text = text
+        e.end = t
+        this.dirty = true
+      }
+    }
+
+    // The id `key` leaves line e for an entry of its own, starting when that id was first heard.
+    // The line keeps its other ids: their longest text, from the earliest of their starts.
+    _split(e, key, version, epoch, t) {
+      const rec = e.keys.get(key)
+      e.keys.delete(key)
+      this.versions.delete(key)
+      this.twins--
+      const entry = { device: e.device, epoch, text: rec.text, start: rec.first, end: t, version, final: rec.final, splitFrom: e }
+      this.byKey.set(key, entry)
+      const rest = [...e.keys.values()]
+      e.text = rest.reduce((x, r) => (ck(r.text).length > ck(x.text).length ? r : x)).text
+      e.start = Math.min(...rest.map((r) => r.first))
+      e.final = rest.some((r) => r.final)
+      this._place(e)
+      this._place(entry)
+      this.dirty = true
+    }
+
+    // Entry e, split off its line under `key`, joins it again once its text and the line's start
+    // the same way (one holds the other's beginning).
+    _refold(e, key) {
+      const line = e.splitFrom
+      if (!prefixRelated(ck(e.text), ck(line.text))) return
+      this.entries.splice(this.entries.indexOf(e), 1)
+      for (const [k, x] of this.byKey) if (x === e) this.byKey.set(k, line)
+      for (const x of this.entries) if (x.splitFrom === e) x.splitFrom = line
+      this.versions.set(key, e.version)
+      line.keys.set(key, { text: e.text, first: e.start, final: e.final })
+      this.twins++
+      const a = ck(line.text), b = ck(e.text)
+      if (b.startsWith(a) && e.text !== line.text) line.text = e.text
+      line.start = Math.min(line.start, e.start)
+      line.end = Math.max(line.end, e.end)
+      line.final = [...line.keys.values()].some((r) => r.final)
+      this._place(line)
+      this.dirty = true
+    }
+
+    // Puts e at its place in entries, which stay ordered by start.
+    _place(e) {
+      const i = this.entries.indexOf(e)
+      if (i >= 0) this.entries.splice(i, 1)
+      let j = this.entries.length
+      while (j > 0 && this.entries[j - 1].start > e.start) j--
+      this.entries.splice(j, 0, e)
     }
 
     setName(device, name) {
