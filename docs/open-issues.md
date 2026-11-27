@@ -2,7 +2,7 @@
 
 What is planned next, and in which order: `docs/superpowers/plans/2026-11-28-callscribe-roadmap.md`.
 
-What the 2026-11-22 audit and the fixes that followed (released as 0.3.5) left open. The seven findings fixed in 0.3.5 are not listed; the plan is `docs/superpowers/plans/2026-11-22-audit-fixes-round-2.md`. Behaviour that is accepted as it is lives in `docs/known-gaps.md`. The ids (TR-04, LC-3, ...) are the audit's; its full reports and probes were kept outside git, in `.superpowers/audit/2026-11-22/`.
+What the 2026-11-22 audit and the fixes that followed (released as 0.3.5) left open. The seven findings fixed in 0.3.5 are not listed; the plan is `docs/superpowers/plans/2026-11-22-audit-fixes-round-2.md`. Behaviour that is accepted as it is lives in `docs/known-gaps.md`. The ids (TR-05, LC-3, ...) are the audit's; its full reports and probes were kept outside git, in `.superpowers/audit/2026-11-22/`.
 
 "Reproduced" means a probe showed it against the real code. "Suspected" means the code path was traced but the trigger was not seen.
 
@@ -13,13 +13,6 @@ What the 2026-11-22 audit and the fixes that followed (released as 0.3.5) left o
 | TR-05 | Your own on-page captions are filed under another participant's name, and the same speech is exported twice under two names. `selfName()` takes the first "More options for ..." button on the page, which other tiles probably carry too. | `src/content/adapters/google-meet.js` `selfName()` | Suspected. Fix: read the name from something only your tile has (`[data-self-name]`, or the tile of your own device id). |
 | RT-4 | The speaker tap keeps every Web Audio source the page ever connected. At about 5,000 nodes the tap is dropped and the call's audio stops being recorded, with no warning. Important if Meet creates source nodes continuously, harmless if it does not. | `src/page/audio-hook.js` (`addEdge`, the 5,000-node cap) | Mechanism reproduced; Meet's real node count over a long call not measured. |
 | Model | In 24 of 3,000 modelled orderings of Meet's own "captions on" and "captions off" requests, the feed is believed live on a subscription the server has ended: no captions and no CC fallback. Present in 0.3.4 too. | `src/content/adapters/google-meet.js` (Meet's own on-request sets the feed live before any reply) | Seen only in the reviewer's model of the server. A "the latest reply decides" rule closed all 24 in the model but breaks five tests that encode today's send-order rules: needs its own design. |
-
-## Transcript
-
-| Id | What happens | Where | Status |
-|---|---|---|---|
-| 0.3.5 | A phrase a short on-page line holds twice is exported three times; with the feed starting late on a row that repeats one phrase, whole blocks are exported twice (1,000 words in one probe). | `src/shared/merge.js` `mergeSources` | Reproduced on synthetic input. Repeats, no loss. |
-| 0.3.5 | If Meet answers both of two duplicate caption requests, a sentence revised after the second answer shows as a doubled fragment. | `src/content/adapters/google-meet.js` | Only if Meet answers a duplicate, which it has not been seen to do. |
 
 ## Recording, export and storage
 
