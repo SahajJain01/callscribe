@@ -73,4 +73,4 @@ Save a transcript (from the platform's own live captions) and an audio backup of
 - Screenshots (1280×800): store/out/shot1.png, store/out/shot2.png
 - Small promo tile (440×280): store/out/promo-small.png
 - Marquee promo tile (1400×560): store/out/promo-marquee.png
-- Package: build with store/package.sh from the commit being published. It writes store/callscribe-<version>.zip from manifest.json, icons, src and LICENSE; upload that fresh zip, not an older one in store/.
+- Package: store/package.sh builds the zip from the commit that is checked out and refuses a tree with uncommitted changes. Check out the commit being published; it writes store/callscribe-<version>.zip from manifest.json, icons, src and LICENSE; upload that fresh zip, not an older one in store/.

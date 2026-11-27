@@ -23,6 +23,10 @@ test("manifest.json and package.json carry the same version", () => {
   assert.equal(manifest.version, pkg.version)
 })
 
+test("manifest.json declares minimum_chrome_version 111", () => {
+  assert.equal(manifest.minimum_chrome_version, "111")
+})
+
 test("every file manifest.json names exists", () => {
   const sections = {
     content_scripts: manifest.content_scripts.flatMap((cs) => cs.js),

@@ -32,8 +32,8 @@ Chrome Web Store: https://chromewebstore.google.com/detail/okggaiddahaifnjapedja
 2. **Load unpacked** → pick this folder (the one with `manifest.json`).
 3. Refresh any Meet / Slack tabs that were already open.
 
-Works in Chrome, Edge, Brave and other Chromium browsers. Slack huddles must be in the
-**Slack web client** (app.slack.com), not the desktop app.
+Works in Chrome 111 or later, and in Edge, Brave and other Chromium browsers built on it.
+Slack huddles must be in the **Slack web client** (app.slack.com), not the desktop app.
 
 ## Use
 
