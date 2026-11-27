@@ -1,5 +1,7 @@
 # Open issues
 
+What is planned next, and in which order: `docs/superpowers/plans/2026-11-28-callscribe-roadmap.md`.
+
 What the 2026-11-22 audit and the fixes that followed (released as 0.3.5) left open. The seven findings fixed in 0.3.5 are not listed; the plan is `docs/superpowers/plans/2026-11-22-audit-fixes-round-2.md`. Behaviour that is accepted as it is lives in `docs/known-gaps.md`. The ids (TR-04, LC-3, ...) are the audit's; its full reports and probes were kept outside git, in `.superpowers/audit/2026-11-22/`.
 
 "Reproduced" means a probe showed it against the real code. "Suspected" means the code path was traced but the trigger was not seen.
@@ -33,7 +35,7 @@ What the 2026-11-22 audit and the fixes that followed (released as 0.3.5) left o
 | LC-5 | A download that stays in progress (for example Chrome's "Ask where to save each file") uses up all five attempts in about 26 minutes; the call is then shown as not saved although the files land, and "Save again" duplicates them. | `src/shared/lifecycle.js` `settleExport`, `src/background/index.js` (`downloads.onChanged`) | State machine reproduced; the Save As trigger not confirmed. |
 | LC-6 | Audio blob URLs in the offscreen document are freed only by timers in the service worker, which Chrome suspends; a blob the size of the call's audio can stay in memory until the browser restarts. | `src/background/index.js`, `src/offscreen/offscreen.js` | Traced. |
 | LC-7 | An IndexedDB connection Chrome force-closed (disk error) is cached for good; audio exports then fail until the browser restarts. | `src/shared/db.js` (no `onclose`) | Suspected. One-line fix. |
-| DT-10 | The audio chunk limit is 16 MB in the tab and 2 MB in the worker, so a chunk in between is accepted by one and rejected as fatal by the other. Dead code: `putSession`, the `chunks-for` message. The removed `hideCaptions` key is never dropped from stored settings. | `src/content/main.js`, `src/shared/lifecycle.js`, `src/shared/db.js`, `src/background/index.js` | Verified. |
+| Groundwork | `chrome.storage.local.get("settings").then((r) => onSettings(r.settings), () => {})` catches only a failed read: an error thrown inside `onSettings` on the first read escapes as an unhandled rejection, and the tab keeps its defaults for whatever `onSettings` had not done yet (applying the stored settings, the recorder, the overlay) until the settings next change. Found in groundwork Task 5; fix in a later plan. | `src/content/main.js` | Traced. |
 | 0.3.5 | A page-closed session end is sent once and not retried; if it is lost the 2-minute sweep ends the session, as before 0.3.5. On a back/forward-cache restore the old recorder's last chunk is refused. | `src/content/main.js` `endSession` | By design; listed so it is not rediscovered. |
 
 ## Audio capture against an unusual or hostile page
@@ -63,18 +65,6 @@ None of these matters on Meet or Slack as they are today. A hostile page on thos
 
 | Id | What is wrong | Where |
 |---|---|---|
-| DT-01 | README "How it works" and comments still describe recording Meet from the WebRTC receiver tracks; since 0.3.4 Meet's audio comes from the Web Audio speaker tap. | `README.md`, `src/page/audio-hook.js` header, `src/content/bridge.js` |
-| DT-02 | README "Adding a platform" leaves out `languages.js`; without it `main.js` silently ignores every stored setting, including "Include my microphone" off. | `README.md`, `src/content/main.js` `onSettings` |
-| DT-03 | The live Meet check never injects `bridge.js`, `languages.js` or `overlay.js`, so it cannot record audio or start the caption feed. | `test/live/meet-live.mjs` |
-| DT-04 | `docs/known-gaps.md` still says nothing was tested on a live call, mentions giving Meet its "layout back", calls the dead page link's cause unknown, and says the test warning needs a layout change. | `docs/known-gaps.md` |
-| DT-05 | known-gaps does not list the speaker tap's limits: sounds the call app makes through Web Audio (join chimes) are recorded, and the tap fails closed, silently, on some graphs. | `docs/known-gaps.md` |
-| DT-06 | Tests for the removed caption hiding cannot fail; the content test helper keeps dead scaffolding for it. | `test/content-main.test.cjs`, `test/overlay.test.cjs`, `test/e2e/run.mjs`, `test/helpers/content-env.cjs` |
-| DT-07 | README still says the store listing is "live once Google's review finishes", mentions a deleted layout e2e check, and omits the `SCENARIO=webaudio` run. | `README.md` |
-| DT-08 | Store screenshot 2 shows file names without the short call id, and screenshot 1 a popup heading the popup no longer has. | `store/shot1.html`, `store/shot2.html`, `store/out/` |
-| DT-09 | Comments and dated specs still describe the removed caption hiding and Hide/Show button. | `src/content/main.js`, `docs/superpowers/` |
-| DT-11 | The permanent `transcript-audit-*` test files are still headed "throwaway", and two test titles say the opposite of what they assert. | `test/transcript-audit-probe*.test.cjs` |
-| DT-12, DT-13 | `node --test test/` relies on Node 22+ file matching and there is no `engines` field; the `MODULE_TYPELESS_PACKAGE_JSON` warnings go away with one flag in the test script. | `package.json` |
-| DT-14 | No `minimum_chrome_version` (MAIN-world scripts need Chrome 111; an older browser would record nothing without saying why). No decision on incognito: calls made there are stored in the regular profile. | `manifest.json`, `README.md`, `PRIVACY.md` |
-| DT-15 | No CI. `db.js`, the popup and the offscreen document have no unit tests; the service worker has only the badge and audio-start tests added in 0.3.5. | repo root, `test/` |
-| DT-16 | `store/package.sh` zips the working tree, not a commit. The e2e scripts repeat their Chromium, certificate and sleep helpers, and need `openssl` and `ffmpeg`, which the README does not list. | `store/package.sh`, `test/e2e/` |
-| 0.3.5 | `overlay.mjs` (millisecond limits) and `upgrade.mjs` (a 20 s wait) fail on a busy machine, on any version. `export.mjs` has one poll that gives up silently (the next check reports it). The recorder e2e skips its audio-off checks without ffmpeg. | `test/e2e/` |
+| DT-08 | Upload the re-rendered store screenshots with the next release (the listing still shows the old ones). | `store/out/shot1.png`, `store/out/shot2.png` |
+| DT-15 | `db.js`, the popup and the offscreen document have no unit tests; the e2e suites do not run in CI. | `src/shared/db.js`, `src/popup/`, `src/offscreen/`, `.github/workflows/test.yml` |
+| Node | The unit suite is run on Node 22.15 and later; older Node fails its module hooks. | `package.json` (`engines`), `test/helpers/` |

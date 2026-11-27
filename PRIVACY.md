@@ -1,6 +1,6 @@
 # CallScribe privacy policy
 
-_Last updated: 23 November 2026_
+_Last updated: 28 November 2026_
 
 CallScribe is a browser extension that saves transcripts and audio recordings of your
 Google Meet calls and Slack huddles **on your own computer**. This policy explains what it
@@ -32,6 +32,10 @@ It does not read any other websites, your browsing history, emails, messages, or
 - CallScribe has **no server**. It does not send call content, transcripts, audio,
   analytics, or any other data to the developer or to any third party.
 - It does not use cookies, trackers, or advertising, and it does not sell or share data.
+- If you allow CallScribe in incognito windows (Chrome leaves it off there unless you switch it
+  on), a call made in an incognito window is stored and saved like any other call: in the same
+  browser storage and the same Downloads folder. It is still there after the incognito window
+  is closed.
 
 ## Your control
 

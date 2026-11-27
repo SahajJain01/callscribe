@@ -24,7 +24,7 @@ into the call (e.g. `starts 00:12:00 into the call: subtract that from the times
 
 ## Install
 
-Chrome Web Store: https://chromewebstore.google.com/detail/okggaiddahaifnjapedjahhgegbhabba (live once Google's review finishes).
+Chrome Web Store: https://chromewebstore.google.com/detail/okggaiddahaifnjapedjahhgegbhabba.
 
 ### Unpacked (development)
 
@@ -79,6 +79,10 @@ can't tell (for example, it can't find the mute button), your mic is not recorde
   canceled) stays until you delete it. A canceled download isn't retried; use **Save again**.
 - A failed download is retried a few times (after 15 s, 1, 5 and 15 minutes; Chrome may hold
   the first one back to about 30 s), then the call shows **Not saved**.
+- Incognito windows: Chrome keeps CallScribe off there unless you allow it
+  (`chrome://extensions` → Details → Allow in Incognito). If you do, a call in an incognito
+  window is stored and saved like any other: in the same browser storage and the same
+  `Downloads/CallScribe` folder, and it stays there after the incognito window closes.
 
 ### If Chrome or the tab crashes
 
@@ -101,7 +105,7 @@ overlay says "CallScribe was updated. Reload this tab to keep recording".
 
 | Part | File | What it does |
 |---|---|---|
-| Audio hook | `src/page/audio-hook.js` | Runs in the page before the call app loads. Notes every incoming WebRTC audio track and the microphone the app opens, mixes them with Web Audio and records Opus chunks (5 s), as WebM or, if the browser can't, Ogg. It changes nothing the app sends or plays. Your mic goes through a gate that starts closed and opens only while the app's mute button says you're unmuted, so nothing is recorded while you're muted or when the mute state is unknown. |
+| Audio hook | `src/page/audio-hook.js` | Runs in the page before the call app loads. Records what the call app plays: every incoming WebRTC audio track and, when the app plays the call through Web Audio (Google Meet does), a copy of each Web Audio chain that reaches the speakers and whose media inputs are all call audio. To find those chains it wraps the page's Web Audio `connect` and `disconnect`, its MediaStream source factories and constructors, and track and stream `clone()`. It changes nothing the app sends or plays. A chain that the microphone, a screen capture or a media element feeds is never copied. It also notes the microphone the app opens, mixes all of it with Web Audio and records Opus chunks (5 s), as WebM or, if the browser can't, Ogg. Your mic goes through a gate that starts closed and opens only while the app's mute button says you're unmuted, so nothing is recorded while you're muted or when the mute state is unknown. |
 | Page bridge | `src/content/bridge.js` | Gives the page scripts a private channel to the content script before any page script runs, so the call page can't send fake caption-feed messages or audio chunks. |
 | Meet caption feed | `src/page/meet-channels.js`, `src/shared/meet-proto.js` | Meet's server transcribes every call and streams captions on a WebRTC data channel (`captions_v2`) to any client that asks. The page tap forwards that channel's messages to the content script and sends the same "captions on" request the CC button sends, so captions arrive with CC off, live even in a hidden tab. Each update carries an utterance's full current text, a version and the speaker's device id (named from the participant tiles or Meet's `collections` channel). If you turn CC off in Meet (which stops the feed), CallScribe asks again. |
 | Render keepalive | `src/page/render-keepalive.js` | Meet applies caption updates in `requestAnimationFrame`, which Chrome stops running when the tab isn't drawn (background tab, minimized window, Companion-mode tab). During a call, each animation frame gets a fallback timer so captions keep reaching the page, and get timestamped, while the tab is hidden. |
@@ -130,26 +134,35 @@ Each platform is one small adapter file in `src/content/adapters/`, registered o
 ```
 
 Then add the host to `host_permissions` and a `content_scripts` entry in `manifest.json`
-(`merge.js`, `languages.js`, your adapter, `overlay.js`, `main.js`, and `meet-proto.js` only if the
-adapter decodes a data channel), and the host to the audio-hook and
+listing, in this order, `src/shared/merge.js`, `src/shared/languages.js`,
+`src/shared/meet-proto.js` (only if the adapter decodes a data channel), your adapter,
+`src/content/overlay.js` and `src/content/main.js`. Add the host to the audio-hook and
 `bridge.js` entries. Audio capture is generic: any call app that uses WebRTC in the page
 works without platform code.
 
 ## Tests
 
+Node 22.15 or later.
+
 ```bash
-npm test        # unit tests: caption merging (incl. a real Meet caption sequence), tracker, formatting
+npm test        # unit tests: caption merging and the union of Meet's caption feed with on-page
+                # captions, the Meet caption feed (decoding, utterance tracking), caption timing,
+                # the platform adapters, the content script, the page scripts (audio hook, Meet
+                # channel tap, render keepalive) and the bridge, the overlay, caption languages,
+                # the service worker, export state, transcript formatting, packaging, the e2e
+                # helpers and repo checks (manifest paths, src syntax)
 npm run e2e     # loads the extension in headless Chromium against a fake Slack huddle served as
                 # https://app.slack.com: checks transcript, speakers, trimmed rows, remote audio
-                # recorded while muted, and silence when muted and alone; also recorder, export,
-                # upgrade, overlay and Meet timing/layout checks. Every suite runs even when one
-                # fails; it ends with a PASS/FAIL line per suite and exits non-zero if any failed
+                # recorded while muted, and silence when muted and alone; Meet-style Web Audio
+                # playback; also recorder, export, upgrade, overlay and Meet timing checks. Every
+                # suite runs even when one fails; it ends with a PASS/FAIL line per suite and
+                # exits non-zero if any failed
 node test/e2e/all.mjs overlay export   # only the suites named (see SUITES in test/e2e/lib.mjs)
 npm run e2e:crash  # kills Chromium mid-call, restarts it: the call is saved once, completely
-node test/live/meet-live.mjs <tabTargetId> <outDir> [secs]
-                # live check against real Google Meet in a Chrome with --remote-debugging-port=9222
-                # (injects the extension scripts with a chrome.* stand-in; no install needed)
 ```
+
+CI (`.github/workflows/test.yml`) runs `npm test` on Node 22, 24 and 26 on every push and pull
+request. The e2e suites do not run in CI.
 
 `npm run e2e` needs a Chromium that still honours `--load-extension` (Chrome for Testing /
 Chromium; branded Chrome 137+ ignores it). Set `CHROME=/path/to/chrome`. It also needs
@@ -172,9 +185,10 @@ load average per core (1 to 4 times); `E2E_SLOW=<factor>` sets the stretch inste
 - Slack caption selectors come from OpenClaw's slack-huddles plugin (verified Sep 2026) and
   were tested here against a fixture, not a live huddle. If Slack changes its markup the
   transcript stops, but the audio backup keeps working.
-- Remote-audio capture in a live Meet call wasn't verified against a second real participant
-  (Meet doesn't send audio between two tabs signed into the same account). The same capture
-  path is verified end to end with a real WebRTC connection in the e2e test.
+- Meet's audio is recorded through the Web Audio copy (see Audio hook above), because Meet's
+  WebRTC receiver tracks carry silence; this has worked on real calls since 0.3.4. The e2e
+  test covers Meet-style Web Audio playback (the `webaudio` suite) and plain WebRTC playback
+  (the `slack` suite).
 
 ## Credits
 
