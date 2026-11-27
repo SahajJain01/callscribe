@@ -1,6 +1,6 @@
 # Known gaps
 
-These were found or deferred during the November 2026 audit and fixes (0.3.0). None loses data in normal use. The full audit reports were kept outside git, in `.superpowers/audit/`. The plan is `docs/superpowers/plans/2026-11-07-audit-fixes.md`.
+These were found or deferred during the November 2026 audit and fixes (0.3.0). None loses data in normal use. The full audit reports were kept outside git, in `.superpowers/audit/`. The plan is `docs/superpowers/plans/2026-11-07-audit-fixes.md`. Defects and debt still open after the 2026-11-22 audit and 0.3.5 are listed in `docs/open-issues.md`.
 
 ## Not yet verified
 
