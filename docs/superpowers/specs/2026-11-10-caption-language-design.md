@@ -1,5 +1,7 @@
 # Caption language picker (Meet)
 
+Historical. Caption hiding and the overlay's Hide/Show button were removed in 0.3.1.
+
 ## Why
 
 A Web Store review (Hoang Thu An, 8 Nov 2026): "It works wonders but I would love if they update Vietnamese version as well."

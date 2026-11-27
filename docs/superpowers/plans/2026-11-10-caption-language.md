@@ -1,5 +1,7 @@
 # Caption Language Picker Implementation Plan
 
+Historical. Caption hiding and the overlay's Hide/Show button were removed in 0.3.1.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Let the user pick Meet's caption language from the overlay (and popup), saved across calls, with CallScribe's choice winning over Meet's CC.

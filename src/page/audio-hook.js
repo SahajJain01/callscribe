@@ -1,6 +1,6 @@
 // Runs in the page's own JS world at document_start, before the call app loads.
-// Collects the call's audio tracks (remote WebRTC tracks + your microphone) without
-// changing what the app sends or plays, and records a mix of them on request.
+// Collects the call's audio (remote WebRTC tracks, the page's own Web Audio playback of them,
+// your microphone) without changing what the app sends or plays, and records a mix of them on request.
 //
 // Talks to the extension's content script only over the private channel set up by
 // src/content/bridge.js (all message types are listed there); nothing is posted on window.
@@ -15,7 +15,8 @@
 //   stop {id}               stop the recorder of id; 'stopped' {id} follows its last chunk.
 //                           For an id with no recorder, 'stopped' is posted straight away.
 //   mic {on}                mute gate for your mic. Starts closed; only an explicit on opens it.
-//   status                  -> status {recording, id, paused, state, remote, mic, peers, sources, micOn, includeMic, micGain}
+//   status                  -> status {recording, id, paused, state, remote, mic, peers, sources, micOn, includeMic, micGain,
+//                                     taps, tapped, covered}
 // Closed peer connections and ended tracks are dropped every few seconds and before each start.
 //
 // Page scripts must not reach the recording: the recorder, the AudioContext, its nodes and

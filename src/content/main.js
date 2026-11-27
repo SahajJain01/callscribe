@@ -25,9 +25,8 @@
 // what the first session hadn't stored (see save), and the overlay keeps the call's clock.
 //
 // After the extension is updated or reloaded, this script is orphaned (chrome.runtime.id is
-// gone, sendMessage throws). It then stops the recorder and render keepalive, drops the
-// session, gives the page its own captions and layout back and shows the pill as a warning
-// while a call is on screen.
+// gone, sendMessage throws). It then stops the recorder and the render keepalive, drops the
+// session and shows the pill as a warning while a call is on screen.
 ;(function () {
   "use strict"
   const CS = globalThis.CallScribe
@@ -646,7 +645,7 @@
     return btoa(s)
   }
 
-  // Settings can change mid-call (popup, overlay button): reconcile the recorder each time.
+  // Settings can change mid-call (popup, overlay language menu): reconcile the recorder each time.
   try {
     chrome.storage.local.get("settings").then((r) => onSettings(r.settings), () => {})
     chrome.storage.onChanged.addListener((c) => {

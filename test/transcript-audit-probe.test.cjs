@@ -1,4 +1,4 @@
-// Throwaway audit probes. Each test asserts the CORRECT behaviour; failures = findings.
+// Regression tests from the 2026-11-07 transcript audit (ids M, C, U, D are its report's)
 const test = require("node:test")
 const assert = require("node:assert/strict")
 const { mergeText, CaptionTracker, UtteranceTracker } = require("../src/shared/merge.js")
@@ -157,7 +157,7 @@ test("U3 equal version re-delivery with emptier text doesn't flip final", () => 
   tr.add({ id: "1", version: 4, text: "done.", final: false, device: "d" }, 200)
   assert.equal(tr.view()[0].live, false)
 })
-test("U4 device never named -> Unknown; two unnamed devices are indistinguishable", () => {
+test("U4 two unnamed devices get different 'Unknown speaker' names", () => {
   const tr = new UtteranceTracker(() => 0)
   tr.add({ id: "1", version: 1, text: "hi", device: "spaces/x/devices/1" }, 0)
   tr.add({ id: "2", version: 1, text: "hello", device: "spaces/x/devices/2" }, 100)

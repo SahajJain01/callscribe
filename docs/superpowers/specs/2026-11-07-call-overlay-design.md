@@ -1,5 +1,7 @@
 # In-call overlay: design
 
+Historical. Caption hiding and the overlay's Hide/Show button were removed in 0.3.1.
+
 ## Intent
 
 Since 0.2.0, Meet captions come from Meet's caption feed with CC off and the caption box

@@ -42,9 +42,10 @@
 //   to the page:  start {id, includeMic} | pause {id} | resume {id} | config {id, includeMic}
 //                 | stop {id} | mic {on} | status | render-keepalive {on} | keepalive-status
 //                 | dc-hello | dc-send {label, buf}
-//   from the page: started {id, mime, remote, mic, state} | paused {id} | resumed {id}
+//   from the page: started {id, mime, remote, mic, taps, tapped, state} | paused {id} | resumed {id}
 //                 | chunk {id, seq, mime, buf} | stopped {id} | error {id, message} | log {id, message}
-//                 | status {...} | keepalive-status {active, fallbacks, pending}
+//                 | status {recording, id, paused, state, remote, mic, peers, sources, micOn,
+//                   includeMic, micGain, taps, tapped, covered} | keepalive-status {active, fallbacks, pending}
 //                 | dc-open {label} | dc-close {label} | dc-msg {label, dir, t, buf} | dc-sent {label, ok}
 ;(function () {
   "use strict"

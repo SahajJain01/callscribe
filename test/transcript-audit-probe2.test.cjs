@@ -31,7 +31,7 @@ test("D3 utterance continuing across a stream restart (new epoch, same id) is no
   assert.deepEqual(s, ["So the plan is to ship Friday."])
 })
 
-test("D4 full re-rendering wins even when it drops earlier content that shared the opening words", () => {
+test("D4 a re-rendering that shares the opening words keeps the earlier sentence", () => {
   const prev = "Hello team this is a test. We ship Friday. Hello team this is a test"
   const next = "Hello team this is a test of the recorder"
   assert.ok(mergeText(prev, next).includes("We ship Friday"), mergeText(prev, next))

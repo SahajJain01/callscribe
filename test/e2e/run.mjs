@@ -114,7 +114,7 @@ const sessionRow = (sid) => dbRead(`(d, done) => { const q = d.transaction("sess
 const hostRect = () => evalPage(`(()=>{const h=document.getElementById('callscribe-overlay'); if(!h) return null; const r=h.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, vw: innerWidth, vh: innerHeight }})()`)
 const setShowOverlay = (on) => send("Runtime.evaluate", { expression: `chrome.storage.local.get("settings").then((r) => chrome.storage.local.set({ settings: { ...(r.settings || {}), showOverlay: ${on} } }))`, awaitPromise: true }, sws)
 // The overlay's host element exposes its state as attributes (its shadow root is closed).
-const overlayInfo = () => evalPage(`(()=>{const h=document.getElementById('callscribe-overlay'); return h ? { state: h.getAttribute('data-state'), latest: h.getAttribute('data-latest'), cc: h.getAttribute('data-cc') } : null})()`)
+const overlayInfo = () => evalPage(`(()=>{const h=document.getElementById('callscribe-overlay'); return h ? { state: h.getAttribute('data-state'), latest: h.getAttribute('data-latest') } : null})()`)
 // Real mouse click on an element inside the overlay's closed shadow root, found by class via a piercing DOM walk.
 async function clickShadow(cls) {
   const { result } = await send("DOM.getDocument", { depth: -1, pierce: true }, sessionId)
@@ -214,8 +214,7 @@ for (let i = 0; i < 40; i++) {
     const shot = await send("Page.captureScreenshot", { format: "png" }, sessionId)
     fs.writeFileSync(path.join(work, "overlay.png"), Buffer.from(shot.result.data, "base64"))
     console.log("overlay screenshot:", path.join(work, "overlay.png"))
-    // CC fallback: the caption box stays where the call app put it, with no hide/show button.
-    check((await overlayInfo())?.cc === null, "CC mode: no captions hide/show state on the overlay")
+    // CC fallback: the caption box stays where the call app put it.
     check(await evalPage(`document.querySelector('.p-huddle_closed_captions').getBoundingClientRect().right > 0`), "CC mode: captions stay visible on the page")
     // Collapse via the card header: the pill goes back to the saved spot (clamped to the right edge),
     // not to where the wider card had to be pushed.
@@ -231,7 +230,6 @@ for (let i = 0; i < 40; i++) {
   }
 }
 check(captionRight !== undefined && captionRight > 0, "caption box left on screen (right edge " + captionRight + ")")
-check(!(await evalPage(`Boolean(document.getElementById("callscribe-hide-captions"))`)), "no caption-hiding style added to the page")
 check(overlayShown, "overlay shown during the call")
 check(overlayLatest, "overlay shows the latest caption")
 check(toggled, "overlay toggle ran during the call")

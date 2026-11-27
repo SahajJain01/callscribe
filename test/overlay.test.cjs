@@ -221,11 +221,6 @@ test("renderRows puts markup in text literally", () => {
   assert.equal(list.children[0].speaker.textContent, "<b>x</b>:")
 })
 
-test("CC fallback: the overlay offers no hide/show toggle for page captions", () => {
-  const m = overlayModel({ startedAt: 0, source: "cc", platform: "google-meet", canHideCaptions: true, captionsHidden: false }, 1000)
-  assert.equal(m.captionToggle, undefined)
-})
-
 test("overlayModel: orphaned after an update, the pill only carries the reload warning (runtime I1 / lifecycle F7)", () => {
   const m = overlayModel({ orphan: "CallScribe was updated. Reload this tab to keep recording" }, T0)
   assert.equal(m.orphan, "CallScribe was updated. Reload this tab to keep recording")

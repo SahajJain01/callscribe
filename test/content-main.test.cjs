@@ -747,14 +747,20 @@ test("a page closing before its session-start was stored sends no session-end", 
 })
 
 // ---- CC fallback: just force CC on and read it; nothing on the page is hidden or moved
-test("CC fallback: captions are never hidden or moved, whatever an old hideCaptions setting says", async () => {
+test("CC fallback: nothing is added to the page and the caption container is never written to", async () => {
   const { c } = await joined({ settings: { hideCaptions: true }, adapter: { captionContainer: ".captions" } })
+  // The caption container records every write to it (a property set, defined or deleted).
+  const writes = []
+  c.state.container = new Proxy({ nodeName: "DIV", isConnected: true }, {
+    set: (t, k, v) => { writes.push(["set", String(k)]); return Reflect.set(t, k, v) },
+    defineProperty: (t, k, d) => { writes.push(["define", String(k)]); return Reflect.defineProperty(t, k, d) },
+    deleteProperty: (t, k) => { writes.push(["delete", String(k)]); return Reflect.deleteProperty(t, k) },
+  })
   c.advance(3000)
   await c.flush()
-  assert.equal(c.doc.getElementById("callscribe-hide-captions"), null, "captions hidden")
-  assert.equal(c.doc.getElementById("callscribe-caption-space"), null, "tiles moved")
-  assert.equal(c.overlays.at(-1).updates.at(-1).captionsHidden, undefined)
-  assert.equal(c.overlays.at(-1).opts.onToggleCaptions, undefined)
+  assert.ok(c.observers.some((o) => o.targets.some((t) => t.target === c.state.container)), "control: main.js found the caption container")
+  assert.equal(c.head.size, 0, "elements added to the page")
+  assert.deepEqual(writes, [], "the caption container was written to")
   await leave(c)
 })
 

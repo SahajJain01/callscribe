@@ -1,5 +1,7 @@
 # In-call Overlay Implementation Plan
 
+Historical. Caption hiding and the overlay's Hide/Show button were removed in 0.3.1.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A collapsible in-call overlay on Meet and Slack huddles: a pill with a red dot, the elapsed time and the latest caption. It expands into a status row plus a scrollable transcript of the whole call.
