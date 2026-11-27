@@ -138,8 +138,8 @@ const popupAsk = (msg) => popupEval(`chrome.runtime.sendMessage(${JSON.stringify
   const first = await popupEval(`(() => { const s = document.getElementById("lang"); return s && { value: s.value, n: s.options.length, vi: [...s.options].some((o) => o.value === "vi-VN" && o.textContent === "Tiếng Việt") } })()`)
   check(first && first.n > 10 && first.vi && /^[a-z]/.test(first.value), `popup lists caption languages with a browser default (${JSON.stringify(first)})`)
   await popupEval(`(() => { const s = document.getElementById("lang"); s.value = "vi-VN"; s.dispatchEvent(new Event("change")); return true })()`)
-  await sleep(300)
-  const stored = await popupEval(`chrome.storage.local.get("settings").then((r) => r.settings)`)
+  const settings = () => popupEval(`chrome.storage.local.get("settings").then((r) => r.settings)`)
+  const stored = (await waitFor(async () => { const s = await settings(); return s && s.captionLang === "vi-VN" && s }, 5000, 100)) || (await settings())
   check(stored && stored.captionLang === "vi-VN" && stored.recordAudio !== undefined, `choosing saves captionLang and keeps other settings (${JSON.stringify(stored)})`)
   await send("Page.reload", {}, popupSid)
   await sleep(1000)
@@ -307,7 +307,9 @@ const cancelNextDownload = () => swEval(`(() => { globalThis.__cancelNext = 1; i
   await start(id, "manualmid")
   await update(id, "manualmid")
   check((await popupAsk({ type: "export-transcript", id })) && (await waitFor(async () => filesFor("manualmid").length === 1, 10000)), "manual Transcript export during the call")
-  const manual = await swEval(`chrome.downloads.search({ query: ["manualmid"] }).then((a) => a.map((d) => ({ id: d.id, filename: d.filename.split("/").pop(), state: d.state })))`)
+  const manualDownloads = () => swEval(`chrome.downloads.search({ query: ["manualmid"] }).then((a) => a.map((d) => ({ id: d.id, filename: d.filename.split("/").pop(), state: d.state })))`)
+  // The file can be on disk while Chrome still reports the download in_progress: wait for "complete".
+  const manual = (await waitFor(async () => { const a = await manualDownloads(); return a && a[0] && a[0].state === "complete" && a }, 10000, 200)) || (await manualDownloads())
   const m = manual && manual[0]
   const stem = m && m.filename.replace(/\.md$/, "")
   await tab.ask({ type: "session-update", id, rev: 2, title: "manualmid", captionsOn: true, utterances: [{ speaker: "Alice", text: "partial line", start: now() - 4000, end: now() - 3000 }, { speaker: "Bob", text: "FINAL LINE after the manual export", start: now() - 2000, end: now() - 1000 }] })

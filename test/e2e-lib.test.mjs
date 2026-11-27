@@ -66,9 +66,12 @@ test("waitFor returns the first truthy value", async () => {
 
 test("waitFor stretches its deadline by the factor, then returns null", async () => {
   let calls = 0
+  const t0 = Date.now()
   const v = await waitFor(() => { calls++; return false }, 40, 10, 3)
+  const took = Date.now() - t0
   assert.equal(v, null)
-  assert.ok(calls >= 8, `${calls} calls in 120 ms (unstretched it would be about 4)`)
+  assert.ok(took >= 119, `gave up after ${took} ms; a 40 ms deadline stretched 3 times is 120 ms`)
+  assert.ok(calls > 4, `${calls} calls in ${took} ms`)
 })
 
 test("selfSignedCert writes a key and certificate for the name", () => {

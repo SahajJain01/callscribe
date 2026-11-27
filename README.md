@@ -142,7 +142,8 @@ works without platform code.
 
 ## Tests
 
-Node 22.15 or later.
+Node 22.15 or later. `npm test` also needs `openssl`, `git`, `unzip` and `sh` on PATH (used by the
+e2e-lib and packaging tests).
 
 ```bash
 npm test        # unit tests: caption merging and the union of Meet's caption feed with on-page
