@@ -18,7 +18,6 @@ What the 2026-11-22 audit and the fixes that followed (released as 0.3.5) left o
 
 | Id | What happens | Where | Status |
 |---|---|---|---|
-| TR-07 | Past about 4,100 on-page caption lines (5 to 6 hours with CC on) the alignment cache overflows and clears on every pass, so every merge is a cold one (150 to 200 ms at 10,000 lines per source). | `src/shared/merge.js` (4,096-entry cache) | Reproduced. Fix: size the cache from the input. |
 | LC-8 | In a session that carries a call on after sleep, lines that began before it are stamped `00:00:00` and not marked as estimates. | `src/content/main.js` `startSession`, `src/shared/format.js` | Traced. |
 | 0.3.5 | A session that carries a call on can re-send a doubled-id line the previous session already stored (its start moves when a copy is split off or folded back), so the two exports overlap by that line. | `src/content/main.js` (the skip key), `src/shared/merge.js` | Traced. Overlap only, never a gap. |
 | 0.3.5 | A phrase a short on-page line holds twice is exported three times; with the feed starting late on a row that repeats one phrase, whole blocks are exported twice (1,000 words in one probe). | `src/shared/merge.js` `mergeSources` | Reproduced on synthetic input. Repeats, no loss. |

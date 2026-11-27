@@ -188,7 +188,9 @@
    * A long page line (one person's long turn with CC on, past LONG_PAIR_CELLS) is not aligned
    * against its near feed lines joined: each feed line is found inside it (alignInPage), and the
    * page tokens they match are what the feed holds, so a pass costs time linear in its length.
-   * stats (optional): { cells }, the alignment work done (see align).
+   * stats (optional): { cells }, the alignment work done (see align); also keyed, the texts
+   * tokenised in this pass (added to what it holds), and cacheSize and cacheCap, the alignment
+   * cache's entries and limit when the pass ended.
    */
   const NEAR_MS = 3000
   const anyone = (s) => !s || /^unknown/i.test(s) || s === "You"
@@ -207,7 +209,12 @@
   // A text this long is mostly a page line still growing (one person's long turn, CC on): each
   // pass brings a new version, so it never enters the caches below; only its last few versions'
   // keys are kept, first in first out.
+  // The key cache holds at least KEY_CACHE_MIN texts; a merge pass raises its limit to twice the
+  // lines it is given, so a long call's lines all stay in it. Full, it is emptied whole.
   const LONG_TEXT = 2000
+  const KEY_CACHE_MIN = 8192
+  let keyCacheCap = KEY_CACHE_MIN
+  let keyed = 0 // texts tokenised so far (a pass's stats.keyed is its share)
   const keyCache = new Map()
   const longKeys = new Map()
   function lineKeys(text) {
@@ -215,7 +222,8 @@
     let k = cache.get(text)
     if (!k) {
       if (cache === longKeys && longKeys.size >= 16) longKeys.delete(longKeys.keys().next().value)
-      if (cache === keyCache && keyCache.size >= 8192) keyCache.clear()
+      if (cache === keyCache && keyCache.size >= keyCacheCap) keyCache.clear()
+      keyed++
       k = keys(text)
       cache.set(text, k)
     }
@@ -289,16 +297,23 @@
   }
   // Alignments remembered: the overlay and every save compare the same finished lines again.
   // Not for long texts (see LONG_TEXT): a growing line would fill it with versions of itself.
+  // It holds at least ALIGN_CACHE_MIN alignments; after a merge pass its limit is twice what that
+  // pass looked up, so the next pass finds them all, and a short call brings it back to the floor.
+  // Full, it is emptied whole.
+  const ALIGN_CACHE_MIN = 4096
+  let alignCacheCap = ALIGN_CACHE_MIN
+  let lookups = 0 // cacheable alignTexts calls so far, hits and misses alike
   const alignCache = new Map()
   function alignTexts(aText, bTexts, stats) {
     const cacheable = aText.length <= LONG_TEXT && bTexts.every((t) => t.length <= LONG_TEXT)
     const id = cacheable ? aText + "\u0000" + bTexts.join("\u0001") : ""
+    if (cacheable) lookups++
     let r = cacheable ? alignCache.get(id) : undefined
     if (!r) {
       const b = [].concat(...bTexts.map(lineKeys))
       r = { at: align(lineKeys(aText), b, stats), length: b.length }
       if (cacheable) {
-        if (alignCache.size >= 4096) alignCache.clear()
+        if (alignCache.size >= alignCacheCap) alignCache.clear()
         alignCache.set(id, r)
       }
     }
@@ -409,6 +424,8 @@
     dom = dom || []
     if (!dom.length) return feed.slice()
     if (!feed.length) return dom.slice()
+    keyCacheCap = Math.max(KEY_CACHE_MIN, 2 * (feed.length + dom.length))
+    const keyedBefore = keyed, lookupsBefore = lookups
     // Feed lines by start, so each page line only looks at the few near it (long calls).
     const fs = feed.slice().sort((x, y) => x.start - y.start)
     const longest = fs.reduce((m, f) => Math.max(m, f.end - f.start), 0)
@@ -507,6 +524,12 @@
     }
     const out = []
     for (const f of feed) if (!dropped.has(f)) out.push(rename.has(f) ? { ...f, speaker: rename.get(f) } : f)
+    alignCacheCap = Math.max(ALIGN_CACHE_MIN, 2 * (lookups - lookupsBefore))
+    if (stats) {
+      stats.keyed = (stats.keyed || 0) + keyed - keyedBefore
+      stats.cacheSize = alignCache.size
+      stats.cacheCap = alignCacheCap
+    }
     // Array sort is stable: lines starting together keep feed-then-page order.
     return out.concat(kept).sort((a, b) => a.start - b.start)
   }
