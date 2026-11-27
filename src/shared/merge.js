@@ -747,7 +747,7 @@
    * A line fed under several ids (the same speech delivered twice, see _twin) keeps one record per
    * id: { text, first, last, final, finalOrder, epoch, stale }. `src` is the id its text came from;
    * `splits` the entries split off it as different speech (they may fold back); `finalSplits` the
-   * entries split off it by differing finals (never folded back). An id of an older stream that a
+   * entries split off it by differing finals (they rejoin once the finals agree, see _rejoin). An id of an older stream that a
    * new stream carried on is `stale`: still written through, but left out of every comparison.
    * stats (optional, set by tests): { cells }, the comparison work done.
    */
@@ -864,7 +864,7 @@
     _keyed(e) {
       e.keys = new Map()
       e.splits = new Set()
-      e.finalSplits = new Map()
+      e.finalSplits = new Set()
       const current = `${e.epoch}|`
       for (const [k, x] of this.byKey) {
         if (x !== e) continue
@@ -981,7 +981,7 @@
       if (e.splitFrom && this._refold(e)) return this._settle(e.splitFrom, t)
       if (e.finalFrom && this._rejoin(e)) return this._settle(e.finalFrom, t)
       for (const s of e.splits) if (this._refold(s)) return this._settle(e, t)
-      for (const s of e.finalSplits.values()) if (this._rejoin(s)) return this._settle(e, t)
+      for (const s of e.finalSplits) if (this._rejoin(s)) return this._settle(e, t)
       this._release(e)
     }
 
@@ -1013,16 +1013,17 @@
       for (const [k] of recs) e.keys.delete(k)
       const [k0, r0] = recs[0]
       const text = recText(e, r0)
-      let x = byFinals ? e.finalSplits.get(ck(text)) : undefined
-      if (x && !x.gone && ck(x.text) === ck(text)) {
+      const c = ck(text)
+      let x = byFinals ? [...e.finalSplits].find((s) => !s.gone && ck(s.text) === c) : undefined
+      if (x) {
         this._unrelease(x)
         for (const [k, r] of recs) x.keys.set(k, r)
       } else {
         x = { device: e.device, epoch: r0.epoch, text, start: t, end: t, version: this.versions.get(k0) || 0, final: false,
-          keys: new Map(recs), src: k0, splits: new Set(), finalSplits: new Map() }
+          keys: new Map(recs), src: k0, splits: new Set(), finalSplits: new Set() }
         if (byFinals) {
           x.finalFrom = e
-          e.finalSplits.set(ck(text), x)
+          e.finalSplits.add(x)
         } else {
           x.splitFrom = e
           e.splits.add(x)
@@ -1088,14 +1089,15 @@
       return true
     }
 
-    // Entry s leaves for good and its ids, and the entries split off it, move to line.
+    // Entry s is gone for good: its ids, and every entry split off it (splits and finalSplits),
+    // move to line and point at it, so line's settles keep checking them.
     _join(s, line) {
       this._unrelease(s)
       this._unrelease(line)
       this.entries.splice(this.entries.indexOf(s), 1)
       s.gone = true
       line.splits.delete(s)
-      for (const [c, x] of line.finalSplits) if (x === s) line.finalSplits.delete(c)
+      line.finalSplits.delete(s)
       for (const [k, r] of s.keys) {
         line.keys.set(k, r)
         this.byKey.set(k, line)
@@ -1104,9 +1106,9 @@
         x.splitFrom = line
         line.splits.add(x)
       }
-      for (const [c, x] of s.finalSplits) {
+      for (const x of s.finalSplits) {
         x.finalFrom = line
-        if (!line.finalSplits.has(c)) line.finalSplits.set(c, x)
+        line.finalSplits.add(x)
       }
       if (ck(s.text).startsWith(ck(line.text)) && s.text !== line.text) {
         line.text = s.text

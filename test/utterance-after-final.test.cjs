@@ -60,6 +60,15 @@ test("an id rewritten after both copies went final does not take the other id's 
   assert.deepEqual(texts(tr), ["I different.", "I more."])
 })
 
+test("an entry split off by finals rejoins its line when the line's final changes, after a third id took its place", () => {
+  // B leaves with HOME, then goes final STAY; C leaves with HOME as a new entry (B's no longer has
+  // those letters). When A goes final STAY, A and B are one line again; C's HOME stays its own.
+  const STAY = "I think we should stay."
+  const tr = play([...OPENING, [200, "C", 1, "I think", false], [300, "A", 2, GO, true], [400, "B", 2, HOME, true],
+    [500, "B", 3, STAY, true], [600, "C", 2, HOME, true], [700, "A", 3, STAY, true]])
+  assert.deepEqual(texts(tr), [STAY, HOME])
+})
+
 test("a final delivered again at the same version changes nothing", () => {
   const tr = play([...OPENING, [300, "A", 2, GO, true], [400, "B", 2, GO, true], [500, "A", 2, GO, false], [600, "B", 2, GO, false]])
   const v = tr.view()
