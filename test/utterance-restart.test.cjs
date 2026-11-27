@@ -68,6 +68,14 @@ test("after a restart, a new utterance that opens like an older unfinished line 
   assert.deepEqual(x.texts(), ["So the plan is good", "Yes.", "So what about lunch today then?"])
 })
 
+test("after a restart, an update of another id that continues an older unfinished line is its own line", () => {
+  const x = tracker()
+  x.add(0, 3, 5, "So the plan is good", false, 1)
+  x.add(3000, 4, 1, "Yes.", false, 1)
+  x.add(4000, 9, 1, "So the plan is good for now.", true, 2)
+  assert.deepEqual(x.texts(), ["So the plan is good", "Yes.", "So the plan is good for now."])
+})
+
 test("after a restart, an id reused for a new sentence does not overwrite an older unfinished line", () => {
   const x = tracker()
   x.add(0, 3, 5, "So the plan is good", false, 1)
