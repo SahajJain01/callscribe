@@ -565,6 +565,7 @@
       this.live = new Map()
       this.selfName = ""
       this.seen = new WeakMap() // entry -> { created, updated }: read times, never backdated
+      this.refs = 0 // numbers each line's ref (see snapshot)
       this.dirty = false
     }
 
@@ -592,7 +593,7 @@
         if (!entry) {
           entry = this._reattach(speaker, text, t)
           if (!entry) {
-            entry = { speaker, text: "", start: t, end: t }
+            entry = { ref: `p${++this.refs}`, speaker, text: "", start: t, end: t }
             this.entries.push(entry)
             this.seen.set(entry, { created: t, updated: t })
           }
@@ -675,6 +676,8 @@
       return undefined
     }
 
+    // ref: the line's identity, kept while its speaker, text and start change (a carried-on
+    // session skips what an earlier one stored by it). Not for display: view() has none.
     snapshot() {
       this.dirty = false
       return this.entries.filter((e) => e.text).map((e) => ({ ...e }))
@@ -760,6 +763,7 @@
       this.unnamed = new Map() // device -> number in first-seen order, for "Unknown speaker N"
       this.versions = new Map() // key -> latest version seen under that key (copies share an entry)
       this.finalCount = 0 // orders the finals of copies (finals decide, see _decideFinals)
+      this.refs = 0 // numbers each line's ref (see snapshot)
       this.stats = undefined
       this.dirty = false
     }
@@ -849,7 +853,7 @@
         return
       }
       if (!this.unnamed.has(u.device)) this.unnamed.set(u.device, this.unnamed.size + 1)
-      const entry = { device: u.device, epoch, text, start: t, end: t, version: u.version, final: !!u.final }
+      const entry = { ref: `f${++this.refs}`, device: u.device, epoch, text, start: t, end: t, version: u.version, final: !!u.final }
       this.byKey.set(key, entry)
       this.entries.push(entry)
       this.dirty = true
@@ -1019,7 +1023,7 @@
         this._unrelease(x)
         for (const [k, r] of recs) x.keys.set(k, r)
       } else {
-        x = { device: e.device, epoch: r0.epoch, text, start: t, end: t, version: this.versions.get(k0) || 0, final: false,
+        x = { ref: e.ref, device: e.device, epoch: r0.epoch, text, start: t, end: t, version: this.versions.get(k0) || 0, final: false,
           keys: new Map(recs), src: k0, splits: new Set(), finalSplits: new Set() }
         if (byFinals) {
           x.finalFrom = e
@@ -1165,11 +1169,13 @@
       return this.names.get(device) || `Unknown speaker ${this.unnamed.get(device) || 1}`
     }
 
+    // ref: the line's identity, kept while its speaker, text and start change; an entry split off
+    // a line has the line's ref. A carried-on session skips what an earlier one stored by it.
     snapshot() {
       this.dirty = false
       return this.entries
         .filter((e) => e.text)
-        .map((e) => ({ speaker: this.speaker(e.device), device: e.device, text: e.text, start: e.start, end: e.end }))
+        .map((e) => ({ ref: e.ref, speaker: this.speaker(e.device), device: e.device, text: e.text, start: e.start, end: e.end }))
     }
 
     // Same entries as snapshot(), for display: leaves dirty alone so autosave still fires.

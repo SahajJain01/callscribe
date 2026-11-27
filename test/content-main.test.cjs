@@ -610,6 +610,96 @@ async function finalisedMidCall(opts = {}) {
   return { c, f, id }
 }
 
+// A call whose sessions the worker finalises one after another: finalise() ends the live one.
+async function carried(adapterExtra = {}) {
+  const hooks = {}
+  const dead = new Set()
+  const c = createContent({
+    adapter: { captionContainer: ".captions", captionRows: () => [],
+      createCaptionStream(cb) { Object.assign(hooks, cb); return { active: () => true, start() {}, stop() {}, tick() {}, handle() {} } }, ...adapterExtra },
+    reply: (m) => (dead.has(m.id) && m.type === "session-update" ? FINALIZED : { ok: true }),
+  })
+  await c.flush()
+  c.state.inCall = true
+  c.advance(1000); await c.flush()
+  const ids = () => c.ofType(c.sent, "session-start").map((m) => m.session.id)
+  const wait = async (s) => { for (let i = 0; i < s; i++) { c.advance(1000); await c.flush() } }
+  const last = (id) => c.ofType(c.sent, "session-update").filter((m) => m.id === id).at(-1).utterances
+  const finalise = async () => { dead.add(ids().at(-1)); await wait(6) }
+  const say = (id, version, text, final) => hooks.onUtterance({ id, version, text, device: "d1", final: !!final })
+  return { c, ids, wait, last, finalise, say }
+}
+
+test("a doubled-id line the first session stored is not sent again when its start moves", async () => {
+  const { c, ids, wait, last, finalise, say } = await carried()
+  say(1, 1, "I think we should ship")
+  c.advance(300)
+  say(2, 1, "I think we should ship")
+  c.advance(300)
+  say(2, 2, "I think we should ship it.", true)
+  await wait(4)
+  assert.deepEqual(last(ids()[0]).map((u) => u.text), ["I think we should ship it."], "control: the first session stored the line")
+  const pending = finalise()
+  say(1, 2, "I think we should ship it on Friday.", true)
+  await pending
+  assert.equal(ids().length, 2, "control: the call was carried on")
+  assert.deepEqual(last(ids()[1]).map((u) => u.text), ["I think we should ship it on Friday."])
+})
+
+test("page lines stored as 'You' are not sent again once Meet shows your name", async () => {
+  const rows = []
+  const { ids, wait, last, finalise } = await carried({ captionsOn: () => true, createCaptionStream: undefined, captionRows: () => rows })
+  rows.push({ key: {}, speaker: "You", text: "First thing I said." })
+  await wait(2)
+  const live = { key: {}, speaker: "You", text: "Second thing" }
+  rows.push(live)
+  await wait(4)
+  assert.deepEqual(last(ids()[0]).map((u) => [u.speaker, u.text]), [["You", "First thing I said."], ["You", "Second thing"]], "control: both stored under 'You'")
+  const pending = finalise()
+  live.speaker = "Sahaj"
+  live.text = "Second thing I said."
+  await pending
+  assert.equal(ids().length, 2, "control: the call was carried on")
+  assert.deepEqual(last(ids()[1]).map((u) => [u.speaker, u.text]), [["Sahaj", "Second thing I said."]])
+})
+
+test("a call carried on twice: the third session sends nothing the first two stored", async () => {
+  const { ids, wait, last, finalise, say } = await carried()
+  say(1, 1, "Stored by the first session.", true)
+  await wait(4)
+  let pending = finalise()
+  say(2, 1, "Stored by the second session.", true)
+  await pending
+  await wait(4)
+  pending = finalise()
+  say(3, 1, "Only the third session has this.", true)
+  await pending
+  assert.equal(ids().length, 3, "control: the call was carried on twice")
+  assert.deepEqual(last(ids()[2]).map((u) => u.text), ["Only the third session has this."])
+})
+
+test("a line still growing when the first session ended is sent again in full; the same words said again later are sent", async () => {
+  const { ids, wait, last, finalise, say } = await carried()
+  say(1, 1, "Yes.", true)
+  say(2, 1, "So the plan")
+  await wait(4)
+  const pending = finalise()
+  say(2, 2, "So the plan is to ship on Friday.", true)
+  await pending
+  await wait(1)
+  say(3, 1, "Yes.", true)
+  await wait(4)
+  assert.equal(ids().length, 2, "control: the call was carried on")
+  assert.deepEqual(last(ids()[1]).map((u) => u.text), ["So the plan is to ship on Friday.", "Yes."])
+})
+
+test("what the worker stores has no ref field", async () => {
+  const { ids, wait, last, say } = await carried()
+  say(1, 1, "Hello.", true)
+  await wait(4)
+  assert.deepEqual(Object.keys(last(ids()[0])[0]).sort(), ["device", "end", "speaker", "start", "text"])
+})
+
 test("a call finalised as stale while the tab still records it carries on in a new session: new id, new recorder, overlay stays", async () => {
   const { c, f, id } = await finalisedMidCall()
   const starts = c.ofType(c.sent, "session-start")

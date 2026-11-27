@@ -407,8 +407,11 @@
     return true
   }
 
-  // A line's identity across sessions of one call (see save).
-  const lineKey = (u) => `${u.device || u.speaker}\u0000${u.start}\u0000${u.text}`
+  // A line's identity across sessions of one call (see save): the trackers' per-line ref and the
+  // text. Not speaker or start: those can change after a line was stored ("You" given its name,
+  // a copy of a doubled-id line split off or folded back), the ref cannot. The text is part of it
+  // so a line stored while still being spoken is sent again once it grows.
+  const lineKey = (u) => `${u.ref}\u0000${u.text}`
 
   // prev: the session of this call the worker already finalised (sessionGone). The new one
   // carries on with its caption state, so nothing said meanwhile is lost and the lines on
@@ -460,8 +463,10 @@
     // The caption feed plus every on-page caption it doesn't already hold (transcript C1 / lifecycle F8).
     // A session carrying a finalised call on leaves out the lines that one stored: the remainder
     // only. A line stored while still being spoken is sent again in full (overlap, never a gap).
-    let utterances = CS.mergeSources(s.utterances.snapshot(), s.tracker.snapshot())
-    if (s.skip) utterances = utterances.filter((u) => !s.skip.has(lineKey(u)))
+    let lines = CS.mergeSources(s.utterances.snapshot(), s.tracker.snapshot())
+    if (s.skip) lines = lines.filter((u) => !s.skip.has(lineKey(u)))
+    // The worker stores the lines without their ref (s.stored keeps it, for the next session's skip).
+    const utterances = lines.map(({ ref, ...u }) => u)
     // rev: a retried older snapshot never overwrites a newer one. A save that keeps failing
     // is redone from the latest state on the next heartbeat; one refused outright (fatal) is
     // not resent before the usual 15 s. Either way the overlay says the transcript isn't saved.
@@ -474,7 +479,7 @@
       transcriptSaveFailed(s, true)
     }, () => {
       if (msg.rev > s.storedRev) {
-        s.stored = utterances
+        s.stored = lines
         s.storedRev = msg.rev
       }
       transcriptSaveFailed(s, false)

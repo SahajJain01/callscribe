@@ -19,7 +19,6 @@ What the 2026-11-22 audit and the fixes that followed (released as 0.3.5) left o
 | Id | What happens | Where | Status |
 |---|---|---|---|
 | LC-8 | In a session that carries a call on after sleep, lines that began before it are stamped `00:00:00` and not marked as estimates. | `src/content/main.js` `startSession`, `src/shared/format.js` | Traced. |
-| 0.3.5 | A session that carries a call on can re-send a doubled-id line the previous session already stored (its start moves when a copy is split off or folded back), so the two exports overlap by that line. | `src/content/main.js` (the skip key), `src/shared/merge.js` | Traced. Overlap only, never a gap. |
 | 0.3.5 | A phrase a short on-page line holds twice is exported three times; with the feed starting late on a row that repeats one phrase, whole blocks are exported twice (1,000 words in one probe). | `src/shared/merge.js` `mergeSources` | Reproduced on synthetic input. Repeats, no loss. |
 | 0.3.5 | If Meet answers both of two duplicate caption requests, a sentence revised after the second answer shows as a doubled fragment. | `src/content/adapters/google-meet.js` | Only if Meet answers a duplicate, which it has not been seen to do. |
 

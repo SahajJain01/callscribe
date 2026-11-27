@@ -138,6 +138,44 @@ test("mergeSources: a different speaker talking over a feed line is kept", () =>
   assert.deepEqual(mergeSources(feed, dom).map((e) => e.text), ["I think we can ship on Friday if QA agrees.", "Agreed."])
 })
 
+test("snapshot lines carry a ref that outlives splits, renames and text changes", () => {
+  let t = 0
+  const feed = new UtteranceTracker(() => t)
+  feed.add({ id: 1, version: 1, text: "I think we should ship", device: "d1" })
+  t = 300
+  feed.add({ id: 2, version: 1, text: "I think we should ship", device: "d1" })
+  const lines = feed.snapshot()
+  assert.equal(lines.length, 1, "control: one line for both ids")
+  const ref = lines[0].ref
+  assert.equal(typeof ref, "string")
+  t = 600
+  feed.add({ id: 2, version: 2, text: "I think we should ship it.", device: "d1", final: true })
+  t = 900
+  feed.add({ id: 1, version: 2, text: "I think we should ship it on Friday.", device: "d1", final: true })
+  const split = feed.snapshot()
+  assert.equal(split.length, 2, "control: the differing finals are two lines")
+  assert.deepEqual(split.map((u) => u.ref), [ref, ref])
+  t = 5000
+  feed.add({ id: 3, version: 1, text: "Next.", device: "d1", final: true })
+  assert.notEqual(feed.snapshot().at(-1).ref, ref)
+  t = 0
+  const page = new CaptionTracker(() => t)
+  const row = { key: {}, speaker: "You", text: "Hello" }
+  page.update([row])
+  const pageRef = page.snapshot()[0].ref
+  assert.equal(typeof pageRef, "string")
+  t = 500
+  page.update([{ ...row, speaker: "Sahaj", text: "Hello there" }])
+  const renamed = page.snapshot()
+  assert.deepEqual(renamed.map((u) => [u.speaker, u.text]), [["Sahaj", "Hello there"]], "control: renamed and grown")
+  assert.equal(renamed[0].ref, pageRef)
+  assert.notEqual(pageRef, ref)
+  assert.ok(!("ref" in feed.view()[0]))
+  assert.ok(!("ref" in page.view()[0]))
+  const merged = mergeSources([{ ref: "f9", speaker: "Unknown speaker 1", device: "d", text: "Hello there everyone", start: 0, end: 1000 }], [{ ref: "p9", speaker: "Bob", text: "Hello there everyone", start: 100, end: 1100 }])
+  assert.deepEqual(merged.map((u) => [u.ref, u.speaker]), [["f9", "Bob"]])
+})
+
 test("mergeSources keeps extra fields (live, estimated) for the overlay and the export", () => {
   const out = mergeSources([{ speaker: "B", text: "feed", start: 9000, end: 9500, live: true }], [{ speaker: "A", text: "dom", start: 0, end: 500, estimated: true, live: false }])
   assert.deepEqual(out, [{ speaker: "A", text: "dom", start: 0, end: 500, estimated: true, live: false }, { speaker: "B", text: "feed", start: 9000, end: 9500, live: true }])
