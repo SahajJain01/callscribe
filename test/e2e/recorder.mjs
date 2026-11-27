@@ -4,7 +4,7 @@
 //     the second call must record into its own session.
 //  1b. Audio off for ~6 s mid-call, then on (lifecycle LC-4): the saved file is as long as the
 //     recorder ran and is silent (volumedetect) over the off span, with the tone around it, so
-//     transcript times keep matching it. Needs ffmpeg on PATH (else those checks print SKIP).
+//     transcript times keep matching it. Needs ffmpeg on PATH (the run stops at once without it).
 //  2. Extension reloaded mid-call (runtime I1 / lifecycle F7), in a hidden tab: the orphaned
 //     content script stops the MAIN-world recorder and render keepalive, shows the reload
 //     warning in the pill, and never throws "Extension context invalidated".
@@ -14,18 +14,19 @@ import fs from "node:fs"
 import https from "node:https"
 import os from "node:os"
 import path from "node:path"
+import { preflight, selfSignedCert, sleep, waitFor } from "./lib.mjs"
+
+const chrome = preflight(["openssl", "ffmpeg"])
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..")
-const chrome = process.env.CHROME || path.join(os.homedir(), ".hermes/tools/chromium-1208/chrome-linux64/chrome")
 const work = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "callscribe-recorder-"))
 const downloads = path.join(work, "downloads")
 fs.mkdirSync(downloads)
 const ORPHAN_TEXT = "CallScribe was updated. Reload this tab to keep recording"
 
-execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=app.slack.com",
-  "-keyout", path.join(work, "key.pem"), "-out", path.join(work, "cert.pem")], { stdio: "ignore" })
+const tls = selfSignedCert(work, "app.slack.com")
 const fixture = fs.readFileSync(path.join(root, "test/e2e/slack-fixture.html"), "utf8")
-const server = https.createServer({ key: fs.readFileSync(path.join(work, "key.pem")), cert: fs.readFileSync(path.join(work, "cert.pem")) },
+const server = https.createServer({ key: fs.readFileSync(tls.key), cert: fs.readFileSync(tls.cert) },
   (req, res) => { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(fixture) })
 await new Promise((r) => server.listen(0, "127.0.0.1", r))
 fs.mkdirSync(path.join(work, "profile/Default"), { recursive: true })
@@ -50,7 +51,6 @@ const send = (method, params = {}, sessionId) => new Promise((res) => {
   pending.set(i, (m) => { clearTimeout(t); res(m) })
   ws.send(JSON.stringify({ id: i, method, params, sessionId }))
 })
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let ok = true
 const check = (cond, label) => { console.log((cond ? "PASS " : "FAIL ") + label); ok = ok && cond }
 
@@ -75,10 +75,6 @@ async function openTab(url, background) {
   const ev = async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId)).result?.result?.value
   for (let i = 0; i < 40 && !((await ev("window.__log || []")) || []).includes("ready"); i++) await sleep(250)
   return { sessionId, ev }
-}
-async function waitFor(fn, ms, step = 500) {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(step)) { const v = await fn(); if (v) return v }
-  return null
 }
 
 // ---------- 1. settings toggled mid-call, then a second call in the same tab
@@ -156,36 +152,30 @@ async function waitFor(fn, ms, step = 500) {
     const a0 = Number.isFinite(stored) ? stored : done.startedAt
     const header = md.length ? fs.readFileSync(md[0], "utf8").split("\n").find((l) => l.startsWith("- Audio backup")) : ""
     check(/\(timestamps below match it\)$/.test(header || ""), `transcript header: ${header}`)
-    let ffmpeg = true
-    try { execFileSync("ffmpeg", ["-version"], { stdio: "ignore" }) } catch { ffmpeg = false }
-    if (!ffmpeg) {
-      console.log("SKIP file duration and volumedetect checks: ffmpeg is not on PATH")
-    } else {
-      const f = webm[0]
-      // A Chrome webm has no duration in its header: decode it all to measure.
-      const decoded = execFileSync("sh", ["-c", `ffmpeg -hide_banner -i "${f}" -f null - 2>&1 | tr '\\r' '\\n' | grep -o "time=[0-9:.]*" | tail -1`]).toString()
-      const hms = (decoded.match(/time=(\d+):(\d+):([\d.]+)/) || []).slice(1).map(Number)
-      const fileDur = hms.length ? hms[0] * 3600 + hms[1] * 60 + hms[2] : NaN
-      const ranFor = (stopAt - a0) / 1000
-      const sessionDur = (done.endedAt - done.startedAt) / 1000
-      console.log(`  file ${fileDur.toFixed(2)} s; recorder ran ${ranFor.toFixed(2)} s by the session clock (start stored -> seen stopped); session ${sessionDur.toFixed(2)} s (endedAt - startedAt; the recorder also runs through the ${(ranFor - sessionDur).toFixed(2)} s end grace)`)
-      check(Math.abs(fileDur - ranFor) < 2, `the file is as long as the recorder ran, audio-off span included (${fileDur.toFixed(2)} s vs ${ranFor.toFixed(2)} s)`)
-      // NaN when the span holds no audio (e.g. past the end of a file that is too short).
-      const meanOf = (from, to) => {
-        let out = ""
-        try { out = execFileSync("sh", ["-c", `ffmpeg -hide_banner -i "${f}" -af "atrim=start=${from.toFixed(3)}:end=${to.toFixed(3)},volumedetect" -f null - 2>&1 | grep mean_volume`]).toString() } catch {}
-        const m = out.match(/mean_volume: (-?[\d.]+|-inf)/)
-        return m ? (m[1] === "-inf" ? -Infinity : Number(m[1])) : NaN
-      }
-      const off = (offAt - a0) / 1000
-      const on = (onAt - a0) / 1000
-      const spans = { before: [off - 4, off - 0.5], muted: [off + 1, on - 1], after: [on + 1.5, on + 5] }
-      const mean = {}
-      for (const [k, [a, b]] of Object.entries(spans)) mean[k] = meanOf(a, b)
-      console.log(`  audio off at ${off.toFixed(2)} s, on at ${on.toFixed(2)} s into the file; mean volume ${Object.entries(spans).map(([k, [a, b]]) => `${k} [${a.toFixed(1)}, ${b.toFixed(1)}] ${mean[k]} dB`).join(", ")}`)
-      check(mean.muted < -60, `the audio-off span is silent (${mean.muted} dB)`)
-      check(mean.before > -40 && mean.after > -40, `the spans around it are not (${mean.before} dB before, ${mean.after} dB after)`)
+    const f = webm[0]
+    // A Chrome webm has no duration in its header: decode it all to measure.
+    const decoded = execFileSync("sh", ["-c", `ffmpeg -hide_banner -i "${f}" -f null - 2>&1 | tr '\\r' '\\n' | grep -o "time=[0-9:.]*" | tail -1`]).toString()
+    const hms = (decoded.match(/time=(\d+):(\d+):([\d.]+)/) || []).slice(1).map(Number)
+    const fileDur = hms.length ? hms[0] * 3600 + hms[1] * 60 + hms[2] : NaN
+    const ranFor = (stopAt - a0) / 1000
+    const sessionDur = (done.endedAt - done.startedAt) / 1000
+    console.log(`  file ${fileDur.toFixed(2)} s; recorder ran ${ranFor.toFixed(2)} s by the session clock (start stored -> seen stopped); session ${sessionDur.toFixed(2)} s (endedAt - startedAt; the recorder also runs through the ${(ranFor - sessionDur).toFixed(2)} s end grace)`)
+    check(Math.abs(fileDur - ranFor) < 2, `the file is as long as the recorder ran, audio-off span included (${fileDur.toFixed(2)} s vs ${ranFor.toFixed(2)} s)`)
+    // NaN when the span holds no audio (e.g. past the end of a file that is too short).
+    const meanOf = (from, to) => {
+      let out = ""
+      try { out = execFileSync("sh", ["-c", `ffmpeg -hide_banner -i "${f}" -af "atrim=start=${from.toFixed(3)}:end=${to.toFixed(3)},volumedetect" -f null - 2>&1 | grep mean_volume`]).toString() } catch {}
+      const m = out.match(/mean_volume: (-?[\d.]+|-inf)/)
+      return m ? (m[1] === "-inf" ? -Infinity : Number(m[1])) : NaN
     }
+    const off = (offAt - a0) / 1000
+    const on = (onAt - a0) / 1000
+    const spans = { before: [off - 4, off - 0.5], muted: [off + 1, on - 1], after: [on + 1.5, on + 5] }
+    const mean = {}
+    for (const [k, [a, b]] of Object.entries(spans)) mean[k] = meanOf(a, b)
+    console.log(`  audio off at ${off.toFixed(2)} s, on at ${on.toFixed(2)} s into the file; mean volume ${Object.entries(spans).map(([k, [a, b]]) => `${k} [${a.toFixed(1)}, ${b.toFixed(1)}] ${mean[k]} dB`).join(", ")}`)
+    check(mean.muted < -60, `the audio-off span is silent (${mean.muted} dB)`)
+    check(mean.before > -40 && mean.after > -40, `the spans around it are not (${mean.before} dB before, ${mean.after} dB after)`)
   }
   await sleep(1000)
 }

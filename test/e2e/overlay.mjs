@@ -12,9 +12,11 @@ import { spawn } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { preflight, sleep } from "./lib.mjs"
+
+const chrome = preflight()
 
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..")
-const chrome = process.env.CHROME || path.join(os.homedir(), ".hermes/tools/chromium-1208/chrome-linux64/chrome")
 const work = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "callscribe-overlay-"))
 const N = Number(process.env.LINES || 2000)
 const page = path.join(work, "call.html")
@@ -33,7 +35,6 @@ const proc = spawn(chrome, ["--headless=new", `--user-data-dir=${path.join(work,
   "--allow-file-access-from-files", "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] })
 let ok = true
 const check = (cond, label) => { console.log((cond ? "PASS " : "FAIL ") + label); ok = ok && cond }
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const results = {}
 try {
   const wsUrl = await new Promise((res, rej) => { let b = ""; proc.stderr.on("data", (d) => { b += d; const m = b.match(/DevTools listening on (ws:\S+)/); if (m) res(m[1]) }); setTimeout(() => rej(new Error(b)), 20000) })

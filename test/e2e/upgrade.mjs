@@ -12,18 +12,15 @@ import { spawn } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { preflight, sleep, waitFor } from "./lib.mjs"
+
+const chromeBin = preflight()
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..")
 const build = process.env.CALLSCRIBE_EXT ? path.resolve(process.env.CALLSCRIBE_EXT) : root
 if (build !== root) console.log("upgrading to the build in", build)
-const chromeBin = process.env.CHROME || path.join(os.homedir(), ".hermes/tools/chromium-1208/chrome-linux64/chrome")
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let ok = true
 const check = (cond, label) => { console.log((cond ? "PASS " : "FAIL ") + label); ok = ok && Boolean(cond) }
-async function waitFor(fn, ms, step = 500) {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(step)) { const v = await fn(); if (v) return v }
-  return null
-}
 
 const STUB_SW = `chrome.runtime.onInstalled.addListener(() => {})`
 const STUB_MANIFEST = { manifest_version: 3, name: "CallScribe (previous version stub)", version: "0.1.0", permissions: ["storage", "unlimitedStorage"], background: { service_worker: "sw.js" } }
@@ -124,7 +121,12 @@ async function scenario(mode) {
   check(sw.base === stubBase, "control: same extension id after the update")
   // A store update fires onInstalled ("update"), which sweeps; a flag-loaded unpacked build
   // started on an existing profile gets neither onInstalled nor onStartup, only the periodic
-  // sweep alarm (at most 2 minutes). Fire that alarm now, as export.mjs does.
+  // sweep alarm (at most 2 minutes). Fire that alarm now, as export.mjs does. First wait for
+  // the worker's own periodic alarm: its ensureAlarm() (src/background/index.js) does
+  // get-then-create, so a one-shot alarm created between the two would be replaced by one
+  // 2 minutes out, and the migration would wait for it.
+  check(await waitFor(() => b.evalIn(sw.sid, `chrome.alarms.get("sweep").then((a) => Boolean(a && a.periodInMinutes))`), 10000, 100),
+    "control: the worker's periodic sweep alarm exists before the test fires it early")
   await b.evalIn(sw.sid, `chrome.alarms.create("sweep", { when: Date.now() + 50 }).then(() => true, () => true)`)
   const row = (id) => b.evalIn(sw.sid, `new Promise((done) => { const q = indexedDB.open("callscribe"); q.onupgradeneeded = () => q.transaction.abort(); q.onsuccess = () => { const d = q.result; const g = d.transaction("sessions").objectStore("sessions").get(${JSON.stringify(id)}); g.onsuccess = () => { d.close(); done(g.result ? { ...g.result, utterances: g.result.utterances.length, version: d.version } : null) } }; q.onerror = () => done(null) })`)
   const exportedRow = async () => { const r = await row("slack-huddle-v1-exprt1"); return r }

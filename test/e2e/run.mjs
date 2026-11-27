@@ -8,25 +8,26 @@ import https from "node:https"
 import os from "node:os"
 import path from "node:path"
 import { attackerObjectChecks } from "./attacker-checks.mjs"
+import { preflight, selfSignedCert, sleep, waitFor } from "./lib.mjs"
+
+const chrome = preflight(["openssl", "ffmpeg", "ffprobe"])
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..")
 // CALLSCRIBE_EXT=<dir>: load the extension from another checkout (e.g. an older commit, to show
 // the attacker's checks catch a vulnerable build). The tests and fixtures always come from here.
 const ext = process.env.CALLSCRIBE_EXT ? path.resolve(process.env.CALLSCRIBE_EXT) : root
 if (ext !== root) console.log("extension loaded from", ext)
-const chrome = process.env.CHROME || path.join(os.homedir(), ".hermes/tools/chromium-1208/chrome-linux64/chrome")
 const work = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "callscribe-e2e-"))
 const downloads = path.join(work, "downloads")
 fs.mkdirSync(downloads)
 
-execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=app.slack.com",
-  "-keyout", path.join(work, "key.pem"), "-out", path.join(work, "cert.pem")], { stdio: "ignore" })
+const tls = selfSignedCert(work, "app.slack.com")
 // The fixture's first <head> script is a hostile page script (attacker.js): it tries to get at
 // CallScribe's private page<->extension channel and forges every kind of message on it.
 const attacker = (process.env.ATTACK_ROUTES ? `window.__atkRoutes = ${JSON.stringify(process.env.ATTACK_ROUTES)};\n` : "") +
   fs.readFileSync(path.join(root, "test/e2e/attacker.js"), "utf8")
 const fixture = fs.readFileSync(path.join(root, "test/e2e/slack-fixture.html"), "utf8").replace("<!--ATTACKER-->", () => `<script>${attacker}</script>`)
-const server = https.createServer({ key: fs.readFileSync(path.join(work, "key.pem")), cert: fs.readFileSync(path.join(work, "cert.pem")) },
+const server = https.createServer({ key: fs.readFileSync(tls.key), cert: fs.readFileSync(tls.cert) },
   (req, res) => { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(fixture) })
 await new Promise((r) => server.listen(0, "127.0.0.1", r))
 const port = server.address().port
@@ -56,8 +57,13 @@ let id = 0
 const pending = new Map()
 const events = []
 ws.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id) } else if (m.method) events.push(m) }
-const send = (method, params = {}, sessionId) => new Promise((res) => { const i = ++id; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params, sessionId })) })
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+// Every command gets an answer within 30 s, or the run fails instead of hanging.
+const send = (method, params = {}, sessionId) => new Promise((res, rej) => {
+  const i = ++id
+  const t = setTimeout(() => { pending.delete(i); rej(new Error(`CDP ${method} timed out after 30s`)) }, 30000)
+  pending.set(i, (v) => { clearTimeout(t); res(v) })
+  ws.send(JSON.stringify({ id: i, method, params, sessionId }))
+})
 let ok = true
 const check = (cond, label) => { console.log((cond ? "PASS " : "FAIL ") + label); ok = ok && cond }
 
@@ -255,13 +261,8 @@ if (attack) {
   check(row && !JSON.stringify(row.audioLog || []).includes("spoofed"), "no forged log entry")
 }
 
-const deadline = Date.now() + 30000
-let files = []
-while (Date.now() < deadline) {
-  files = fs.existsSync(path.join(downloads, "CallScribe")) ? fs.readdirSync(path.join(downloads, "CallScribe")).filter((f) => !f.endsWith(".crdownload")) : []
-  if (files.some((f) => f.endsWith(".md")) && files.some((f) => f.endsWith(".webm"))) break
-  await sleep(1000)
-}
+const savedFiles = () => (fs.existsSync(path.join(downloads, "CallScribe")) ? fs.readdirSync(path.join(downloads, "CallScribe")).filter((f) => !f.endsWith(".crdownload")) : [])
+let files = (await waitFor(() => { const f = savedFiles(); return f.some((x) => x.endsWith(".md")) && f.some((x) => x.endsWith(".webm")) && f }, 30000, 1000)) || savedFiles()
 console.log("files:", files)
 if (!files.length || process.env.DEBUG) {
   const { result } = await send("Target.getTargets")

@@ -141,7 +141,9 @@ npm test        # unit tests: caption merging (incl. a real Meet caption sequenc
 npm run e2e     # loads the extension in headless Chromium against a fake Slack huddle served as
                 # https://app.slack.com: checks transcript, speakers, trimmed rows, remote audio
                 # recorded while muted, and silence when muted and alone; also recorder, export,
-                # upgrade, overlay and Meet timing/layout checks
+                # upgrade, overlay and Meet timing/layout checks. Every suite runs even when one
+                # fails; it ends with a PASS/FAIL line per suite and exits non-zero if any failed
+node test/e2e/all.mjs overlay export   # only the suites named (see SUITES in test/e2e/lib.mjs)
 npm run e2e:crash  # kills Chromium mid-call, restarts it: the call is saved once, completely
 node test/live/meet-live.mjs <tabTargetId> <outDir> [secs]
                 # live check against real Google Meet in a Chrome with --remote-debugging-port=9222
@@ -149,7 +151,10 @@ node test/live/meet-live.mjs <tabTargetId> <outDir> [secs]
 ```
 
 `npm run e2e` needs a Chromium that still honours `--load-extension` (Chrome for Testing /
-Chromium; branded Chrome 137+ ignores it). Set `CHROME=/path/to/chrome`.
+Chromium; branded Chrome 137+ ignores it). Set `CHROME=/path/to/chrome`. It also needs
+`openssl`, `ffmpeg` and `ffprobe` on PATH; a missing browser or tool stops the run before any
+suite starts, with one line naming it. On a busy machine the suites' waits stretch with the
+load average per core (1 to 4 times); `E2E_SLOW=<factor>` sets the stretch instead.
 
 ## Limits
 

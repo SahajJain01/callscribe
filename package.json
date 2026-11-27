@@ -6,8 +6,8 @@
   "license": "MIT",
   "scripts": {
     "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test test/*.test.cjs test/*.test.mjs",
-    "e2e": "node test/e2e/run.mjs && SCENARIO=muted-alone node test/e2e/run.mjs && SCENARIO=webaudio node test/e2e/run.mjs && node test/e2e/meet-timing.mjs && node test/e2e/overlay.mjs && node test/e2e/recorder.mjs && node test/e2e/export.mjs && node test/e2e/upgrade.mjs",
-    "e2e:crash": "node test/e2e/crash.mjs"
+    "e2e": "node test/e2e/all.mjs",
+    "e2e:crash": "node test/e2e/all.mjs crash"
   },
   "engines": {
     "node": ">=22.15"

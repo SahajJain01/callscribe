@@ -28,25 +28,26 @@
 //     is ended as page-closed within 5 s and exported; the reloaded page's new session keeps
 //     the tab's REC badge.
 // Usage: node test/e2e/export.mjs   (CALLSCRIBE_EXT=<dir> loads the extension from elsewhere)
-import { spawn, execFileSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import fs from "node:fs"
 import https from "node:https"
 import os from "node:os"
 import path from "node:path"
+import { preflight, selfSignedCert, sleep, waitFor } from "./lib.mjs"
+
+const chrome = preflight(["openssl"])
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..")
 const ext = process.env.CALLSCRIBE_EXT ? path.resolve(process.env.CALLSCRIBE_EXT) : root
 if (ext !== root) console.log("extension loaded from", ext)
-const chrome = process.env.CHROME || path.join(os.homedir(), ".hermes/tools/chromium-1208/chrome-linux64/chrome")
 const work = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "callscribe-export-"))
 const downloads = path.join(work, "downloads")
 const outDir = path.join(downloads, "CallScribe")
 fs.mkdirSync(downloads)
 
-execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=app.slack.com",
-  "-keyout", path.join(work, "key.pem"), "-out", path.join(work, "cert.pem")], { stdio: "ignore" })
+const tls = selfSignedCert(work, "app.slack.com")
 const fixture = fs.readFileSync(path.join(root, "test/e2e/slack-fixture.html"), "utf8")
-const server = https.createServer({ key: fs.readFileSync(path.join(work, "key.pem")), cert: fs.readFileSync(path.join(work, "cert.pem")) },
+const server = https.createServer({ key: fs.readFileSync(tls.key), cert: fs.readFileSync(tls.cert) },
   (req, res) => { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(fixture) })
 await new Promise((r) => server.listen(0, "127.0.0.1", r))
 fs.mkdirSync(path.join(work, "profile/Default"), { recursive: true })
@@ -71,13 +72,8 @@ const send = (method, params = {}, sessionId) => new Promise((res) => {
   pending.set(i, (m) => { clearTimeout(t); res(m) })
   ws.send(JSON.stringify({ id: i, method, params, sessionId }))
 })
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let ok = true
 const check = (cond, label) => { console.log((cond ? "PASS " : "FAIL ") + label); ok = ok && Boolean(cond) }
-async function waitFor(fn, ms, step = 500) {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(step)) { const v = await fn(); if (v) return v }
-  return null
-}
 const files = () => (fs.existsSync(outDir) ? fs.readdirSync(outDir).filter((f) => !f.endsWith(".crdownload")) : [])
 const filesFor = (tag) => files().filter((f) => f.includes(tag))
 
@@ -100,7 +96,14 @@ const putRows = (rows) => db(`(d, fin) => { const tx = d.transaction("sessions",
 const putChunkRow = (id, seq, n) => db(`(d, fin) => { const tx = d.transaction("chunks", "readwrite"); tx.objectStore("chunks").put({ session: ${JSON.stringify(id)}, seq: ${seq}, bytes: new Uint8Array(${n}), mime: "audio/webm" }); tx.oncomplete = () => fin(true) }`)
 const countRows = () => db(`(d, fin) => { const g = d.transaction("sessions").objectStore("sessions").count(); g.onsuccess = () => fin(g.result) }`)
 // Fire the periodic sweep now (as an overdue alarm would).
-const kickSweep = () => swEval(`chrome.alarms.create("sweep", { when: Date.now() + 50 }).then(() => true, () => true)`)
+// Fires the sweep alarm now. First waits for the worker's own periodic "sweep" alarm: its
+// ensureAlarm() (src/background/index.js) does get-then-create, so a one-shot alarm created
+// between its get and its create would be replaced by one 2 minutes out.
+const periodicSweep = () => swEval(`chrome.alarms.get("sweep").then((a) => Boolean(a && a.periodInMinutes))`)
+const kickSweep = async () => {
+  await waitFor(periodicSweep, 10000, 100)
+  return swEval(`chrome.alarms.create("sweep", { when: Date.now() + 50 }).then(() => true, () => true)`)
+}
 
 // A Slack tab whose content script is loaded but not in a call; its isolated world sends as CallScribe does.
 async function openTab() {
@@ -494,10 +497,11 @@ const cancelNextDownload = () => swEval(`(() => { globalThis.__cancelNext = 1; i
   check(r1 && (await badgeText()) === "REC", "control: the tab shows REC before the reload")
   const reloadedAt = Date.now()
   await send("Page.reload", {}, tabD.sessionId)
-  const ended = r1 && await waitFor(async () => { const r = (await tabRows(tabId)).find((x) => x.id === r1.id); return r && r.endedAt && r }, 5000, 200)
+  const ended = r1 && await waitFor(async () => { const r = (await tabRows(tabId)).find((x) => x.id === r1.id); return r && r.endedAt && r }, 5000, 200, 1) // factor 1: "within 5 s" is what is checked
   check(ended && ended.endReason === "page-closed", `the first session is ended as page-closed within 5 s of the reload (${ended ? Math.round((Date.now() - reloadedAt) / 100) / 10 + " s, " + ended.endReason : "still live after 5 s"})`)
   // The reloaded page joins the call again: a new session in the same tab.
-  for (let i = 0; i < 40 && !((await tabD.page("window.__log || []")) || []).includes("ready"); i++) await sleep(250)
+  const ready = await waitFor(async () => ((await tabD.page("window.__log || []")) || []).includes("ready"), 10000, 250)
+  check(ready, "the reloaded page is ready")
   await tabD.page(`(window.__join(), caption("Sahaj Jain", "After the reload"), true)`)
   const r2 = r1 && await waitFor(async () => (await tabRows(tabId)).find((x) => x.id !== r1.id && !x.endedAt && x.texts.includes("After the reload")), 20000)
   check(r2, `the reloaded tab records into a new live session (${JSON.stringify((await tabRows(tabId)).map((x) => ({ id: x.id, ended: x.endReason || false, texts: x.texts })))})`)

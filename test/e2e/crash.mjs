@@ -5,24 +5,25 @@
 // call was recovered: transcript and audio saved to Downloads/CallScribe, and the transcript's
 // duration is the call's real length, not stretched by the time Chrome was down.
 // Usage: node test/e2e/crash.mjs   (takes ~4 minutes)
-import { spawn, execFileSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import fs from "node:fs"
 import https from "node:https"
 import os from "node:os"
 import path from "node:path"
+import { preflight, selfSignedCert, sleep, waitFor } from "./lib.mjs"
+
+const chrome = preflight(["openssl"])
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..")
-const chrome = process.env.CHROME || path.join(os.homedir(), ".hermes/tools/chromium-1208/chrome-linux64/chrome")
 const work = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "callscribe-crash-"))
 const downloads = path.join(work, "downloads")
 const outDir = path.join(downloads, "CallScribe")
 fs.mkdirSync(downloads)
 const DOWN_MS = Number(process.env.DOWN_MS || 200000)
 
-execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=app.slack.com",
-  "-keyout", path.join(work, "key.pem"), "-out", path.join(work, "cert.pem")], { stdio: "ignore" })
+const tls = selfSignedCert(work, "app.slack.com")
 const fixture = fs.readFileSync(path.join(root, "test/e2e/slack-fixture.html"))
-const server = https.createServer({ key: fs.readFileSync(path.join(work, "key.pem")), cert: fs.readFileSync(path.join(work, "cert.pem")) },
+const server = https.createServer({ key: fs.readFileSync(tls.key), cert: fs.readFileSync(tls.cert) },
   (req, res) => { res.writeHead(200, { "content-type": "text/html" }); res.end(fixture) })
 await new Promise((r) => server.listen(0, "127.0.0.1", r))
 const port = server.address().port
@@ -32,7 +33,6 @@ fs.writeFileSync(path.join(work, "profile/Default/Preferences"), JSON.stringify(
   download: { default_directory: downloads, prompt_for_download: false, directory_upgrade: true },
 }))
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let ok = true
 const check = (cond, label) => { console.log((cond ? "PASS " : "FAIL ") + label); ok = ok && cond }
 const outFiles = () => (fs.existsSync(outDir) ? fs.readdirSync(outDir).filter((f) => !f.endsWith(".crdownload")) : [])
@@ -56,7 +56,13 @@ async function launch(url) {
   let id = 0
   const pending = new Map()
   ws.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id) } }
-  const send = (method, params = {}, sessionId) => new Promise((res) => { const i = ++id; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params, sessionId })) })
+  // Every command gets an answer within 30 s, or the run fails instead of hanging.
+  const send = (method, params = {}, sessionId) => new Promise((res, rej) => {
+    const i = ++id
+    const t = setTimeout(() => { pending.delete(i); rej(new Error(`CDP ${method} timed out after 30s`)) }, 30000)
+    pending.set(i, (v) => { clearTimeout(t); res(v) })
+    ws.send(JSON.stringify({ id: i, method, params, sessionId }))
+  })
   return { proc, ws, send }
 }
 
@@ -85,13 +91,8 @@ check(outFiles().length === 0, "nothing exported before the crash (the call neve
 // ---- Chrome stays down longer than the stale window, then comes back.
 await sleep(DOWN_MS)
 const b2 = await launch("about:blank")
-const deadline = Date.now() + 180000 // startup sweep, or the 2-minute alarm at worst
-let files = []
-while (Date.now() < deadline) {
-  files = outFiles()
-  if (files.some((f) => f.endsWith(".md")) && files.some((f) => f.endsWith(".webm") || f.endsWith(".ogg"))) break
-  await sleep(2000)
-}
+// The startup sweep, or the 2-minute alarm at worst.
+let files = (await waitFor(() => { const f = outFiles(); return f.some((x) => x.endsWith(".md")) && f.some((x) => x.endsWith(".webm") || x.endsWith(".ogg")) && f }, 180000, 2000)) || outFiles()
 console.log("files:", files, `(${Math.round((Date.now() - crashAt - DOWN_MS) / 1000)} s after restart)`)
 const md = files.find((f) => f.endsWith(".md"))
 const audio = files.find((f) => f.endsWith(".webm") || f.endsWith(".ogg"))

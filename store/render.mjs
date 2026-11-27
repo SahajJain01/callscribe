@@ -4,11 +4,12 @@ import { spawn } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { chromePath } from "../test/e2e/lib.mjs"
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..")
 const out = path.join(root, "store/out")
 fs.mkdirSync(out, { recursive: true })
-const chrome = process.env.CHROME || path.join(os.homedir(), ".hermes/tools/chromium-1208/chrome-linux64/chrome")
+const chrome = chromePath()
 const prof = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "render-"))
 const proc = spawn(chrome, ["--headless=new", `--user-data-dir=${prof}`, "--no-first-run", "--hide-scrollbars", "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] })
 const wsUrl = await new Promise((res, rej) => { let b = ""; proc.stderr.on("data", (d) => { b += d; const m = b.match(/DevTools listening on (ws:\S+)/); if (m) res(m[1]) }); setTimeout(() => rej(new Error(b)), 20000) })

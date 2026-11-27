@@ -7,15 +7,17 @@
 //
 //   node test/e2e/meet-timing.mjs                 # current extension: must PASS
 //   WITHOUT_KEEPALIVE=1 node test/e2e/meet-timing.mjs   # extension minus the fix: must FAIL
-import { spawn, execFileSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import fs from "node:fs"
 import https from "node:https"
 import os from "node:os"
 import path from "node:path"
 import { attackerObjectChecks } from "./attacker-checks.mjs"
+import { preflight, selfSignedCert, sleep, waitFor } from "./lib.mjs"
+
+const chrome = preflight(["openssl"])
 
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..")
-const chrome = process.env.CHROME || path.join(os.homedir(), ".hermes/tools/chromium-1208/chrome-linux64/chrome")
 const work = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "callscribe-timing-"))
 const downloads = path.join(work, "downloads")
 fs.mkdirSync(downloads)
@@ -36,14 +38,13 @@ if (process.env.CALLSCRIBE_EXT) {
   console.log("extension loaded from", ext)
 }
 
-execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=meet.google.com",
-  "-keyout", path.join(work, "key.pem"), "-out", path.join(work, "cert.pem")], { stdio: "ignore" })
+const tls = selfSignedCert(work, "meet.google.com")
 // First <head> script: a hostile page script (attacker.js) armed with real captions_v2 frames
 // from a different call, which it forges as a caption feed; it also keeps forging keepalive-off.
 const forgedFrames = JSON.parse(fs.readFileSync(path.join(repo, "test/fixtures/meet-captions-v2.json"), "utf8")).subscribed.filter((m) => m.dir === "in").map((m) => m.b64)
 const attacker = `window.__forgedFrames = ${JSON.stringify(forgedFrames)};\n` + fs.readFileSync(path.join(repo, "test/e2e/attacker.js"), "utf8")
 const fixture = fs.readFileSync(path.join(repo, "test/e2e/meet-fixture.html"), "utf8").replace("<!--ATTACKER-->", () => `<script>${attacker}</script>`)
-const server = https.createServer({ key: fs.readFileSync(path.join(work, "key.pem")), cert: fs.readFileSync(path.join(work, "cert.pem")) },
+const server = https.createServer({ key: fs.readFileSync(tls.key), cert: fs.readFileSync(tls.cert) },
   (req, res) => { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(fixture) })
 await new Promise((r) => server.listen(0, "127.0.0.1", r))
 fs.mkdirSync(path.join(work, "profile/Default"), { recursive: true })
@@ -66,7 +67,6 @@ const send = (method, params = {}, sessionId) => new Promise((res, rej) => {
   pending.set(i, (v) => { clearTimeout(t); res(v) })
   ws.send(JSON.stringify({ id: i, method, params, sessionId }))
 })
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let ok = true
 const check = (cond, label) => { console.log((cond ? "PASS " : "FAIL ") + label); ok = ok && cond }
 
@@ -100,13 +100,8 @@ check(muteRead === false, `mic state read from data-is-muted with German labels:
 const truth = (await evalPage("window.__truth")) || []
 console.log("fixture:", log.join(" | "), "| turns:", truth.length)
 
-let files = []
-for (let i = 0; i < 30; i++) {
-  const dir = path.join(downloads, "CallScribe")
-  files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".md")) : []
-  if (files.length) break
-  await sleep(1000)
-}
+const mdFiles = () => { const dir = path.join(downloads, "CallScribe"); return fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".md")) : [] }
+const files = (await waitFor(() => { const f = mdFiles(); return f.length && f }, 30000, 1000)) || []
 check(files.length === 1, "transcript exported")
 if (files.length) {
   const md = fs.readFileSync(path.join(downloads, "CallScribe", files[0]), "utf8")
