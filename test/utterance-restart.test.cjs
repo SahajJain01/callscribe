@@ -50,6 +50,7 @@ test("TR-06: only the speaker's latest four lines are looked at", () => {
   for (let i = 0; i <= 3; i++) five.add(100 + i, 10 + i, 1, "Line " + i, false, 1)
   five.add(5000, 3, 6, "So the plan is good for now.", true, 2)
   assert.equal(five.texts().length, 6)
+  assert.equal(five.texts()[0], "So the plan is good")
   const four = tracker()
   four.add(0, 3, 5, "So the plan is good", false, 1)
   for (let i = 0; i <= 2; i++) four.add(100 + i, 10 + i, 1, "Line " + i, false, 1)
@@ -64,6 +65,15 @@ test("after a restart, a new utterance that opens like an older unfinished line 
   x.add(3000, 4, 1, "Yes.", false, 1)
   x.add(4000, 9, 1, "So", false, 2)
   x.add(4500, 9, 2, "So what about lunch today then?", true, 2)
+  assert.deepEqual(x.texts(), ["So the plan is good", "Yes.", "So what about lunch today then?"])
+})
+
+test("after a restart, an id reused for a new sentence does not overwrite an older unfinished line", () => {
+  const x = tracker()
+  x.add(0, 3, 5, "So the plan is good", false, 1)
+  x.add(3000, 4, 1, "Yes.", false, 1)
+  x.add(4000, 3, 1, "So", false, 2)
+  x.add(4500, 3, 2, "So what about lunch today then?", true, 2)
   assert.deepEqual(x.texts(), ["So the plan is good", "Yes.", "So what about lunch today then?"])
 })
 

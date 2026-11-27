@@ -874,7 +874,8 @@
     // recent, whose text starts the same way as the new text. Meet keeps an utterance unfinished
     // for a moment after the next one starts, so a restart can fall between two live lines. The
     // device's newest line needs only the same opening; an older one must also have been stored
-    // under this utterance id, so a new sentence that opens like it does not overwrite it.
+    // under this utterance id and the new text must begin with its whole text, so a new sentence
+    // that opens like it does not overwrite it.
     _continued(device, epoch, id, text, t) {
       const b = ck(text)
       let seen = 0
@@ -885,7 +886,10 @@
         if (e.epoch === epoch || e.final || t - e.end > RESTART_CONTINUE_MS) continue
         const a = ck(e.text)
         if (Math.min(a.length, b.length) < 2 || !(b.startsWith(a) || a.startsWith(b))) continue
-        if (seen === 1 || this.byKey.get(`${e.epoch}|${device}|${id}`) === e) return e
+        if (seen === 1) return e // seen === 1: the device's newest line, not the first one left by the filters
+        // An older line: the same id, and the new text carries on its whole text (a reused id that
+        // starts a new sentence makes a new line, a repeat at worst, never a loss).
+        if (this.byKey.get(`${e.epoch}|${device}|${id}`) === e && b.startsWith(a)) return e
       }
       return undefined
     }
