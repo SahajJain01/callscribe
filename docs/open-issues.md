@@ -18,7 +18,6 @@ What the 2026-11-22 audit and the fixes that followed (released as 0.3.5) left o
 
 | Id | What happens | Where | Status |
 |---|---|---|---|
-| TR-06 | A stream restart that falls between two of one person's utterances exports the older utterance twice. `_continued` looks only at the speaker's latest line. | `src/shared/merge.js` `UtteranceTracker._continued` | Reproduced. Fix: scan the speaker's recent non-final lines from earlier epochs. |
 | TR-07 | Past about 4,100 on-page caption lines (5 to 6 hours with CC on) the alignment cache overflows and clears on every pass, so every merge is a cold one (150 to 200 ms at 10,000 lines per source). | `src/shared/merge.js` (4,096-entry cache) | Reproduced. Fix: size the cache from the input. |
 | LC-8 | In a session that carries a call on after sleep, lines that began before it are stamped `00:00:00` and not marked as estimates. | `src/content/main.js` `startSession`, `src/shared/format.js` | Traced. |
 | 0.3.5 | If Meet ever sends an update after an utterance's final, a real doubled copy can end as two identical lines, and in one replay a final is lost once the per-id texts were released. | `src/shared/merge.js` (`_decideFinals`, `_release`) | Reproduced on synthetic input only; the recorded fixture has no update after a final. Needs a test before any change. |

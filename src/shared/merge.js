@@ -711,6 +711,8 @@
   const RESTART_CONTINUE_MS = 15000
   // Copies of one utterance under two ids start this close together.
   const TWIN_MS = 2000
+  // A stream restart carries on one of the speaker's latest this many lines.
+  const CONTINUE_SCAN = 4
 
   /**
    * Utterances from a structured caption stream (Meet's captions_v2 channel), where every update
@@ -791,7 +793,7 @@
       }
       if (!text) return
       // The stream restarted mid-utterance: the new stream carries on the old, unfinished one.
-      const cont = this._continued(u.device, epoch, text, t)
+      const cont = this._continued(u.device, epoch, u.id, text, t)
       if (cont) {
         this.byKey.set(key, cont)
         cont.epoch = epoch
@@ -868,15 +870,22 @@
       return undefined
     }
 
-    // The device's latest utterance, if it is from an earlier stream, unfinished, recent, and
-    // the new text starts the same way.
-    _continued(device, epoch, text, t) {
-      for (let i = this.entries.length - 1; i >= 0; i--) {
+    // One of the device's latest CONTINUE_SCAN lines from an earlier stream, unfinished and
+    // recent, whose text starts the same way as the new text. Meet keeps an utterance unfinished
+    // for a moment after the next one starts, so a restart can fall between two live lines. The
+    // device's newest line needs only the same opening; an older one must also have been stored
+    // under this utterance id, so a new sentence that opens like it does not overwrite it.
+    _continued(device, epoch, id, text, t) {
+      const b = ck(text)
+      let seen = 0
+      for (let i = this.entries.length - 1; i >= 0 && seen < CONTINUE_SCAN; i--) {
         const e = this.entries[i]
         if (e.device !== device) continue
-        if (e.epoch === epoch || e.final || t - e.end > RESTART_CONTINUE_MS) return undefined
-        const a = ck(e.text), b = ck(text)
-        return Math.min(a.length, b.length) >= 2 && (b.startsWith(a) || a.startsWith(b)) ? e : undefined
+        seen++
+        if (e.epoch === epoch || e.final || t - e.end > RESTART_CONTINUE_MS) continue
+        const a = ck(e.text)
+        if (Math.min(a.length, b.length) < 2 || !(b.startsWith(a) || a.startsWith(b))) continue
+        if (seen === 1 || this.byKey.get(`${e.epoch}|${device}|${id}`) === e) return e
       }
       return undefined
     }
