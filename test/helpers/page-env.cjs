@@ -309,8 +309,14 @@ function createPage(opts = {}) {
   // (and the test's own, when it plays page code through win.EventTarget) get it. The extension
   // side (connect(), src/content/bridge.js) adds listeners with the host's own method: another
   // world, whose current event the page can't see.
-  const hostAdd = EventTarget.prototype.addEventListener
-  const hostRemove = EventTarget.prototype.removeEventListener
+  // Before Node 26, removeEventListener(type, fn, true) does not remove a listener added with
+  // `true` (an options object works on every Node), so a boolean third argument goes to Node as
+  // { capture: <it> }. Every way a loaded script reaches Node's methods passes through these two.
+  const nodeAdd = EventTarget.prototype.addEventListener
+  const nodeRemove = EventTarget.prototype.removeEventListener
+  const captureOptions = (o) => (typeof o === "boolean" ? { capture: o } : o)
+  const hostAdd = function addEventListener(type, fn, o) { return Reflect.apply(nodeAdd, this, [type, fn, captureOptions(o)]) }
+  const hostRemove = function removeEventListener(type, fn, o) { return Reflect.apply(nodeRemove, this, [type, fn, captureOptions(o)]) }
   const inPageWorld = new WeakMap() // listener -> its wrapper
   const pageListener = (fn) => {
     if (typeof fn !== "function") return fn
@@ -333,8 +339,15 @@ function createPage(opts = {}) {
   Object.defineProperty(PageEventTarget, "name", { value: "EventTarget" })
 
   // --- window / document
-  const win = new EventTarget()
-  class Document extends EventTarget {
+  // The extension side (src/content/bridge.js) calls window's and document's own methods.
+  class HostEventTarget extends EventTarget {}
+  Object.defineProperties(HostEventTarget.prototype, {
+    addEventListener: { writable: true, configurable: true, value: hostAdd },
+    removeEventListener: { writable: true, configurable: true, value: hostRemove },
+  })
+  Object.defineProperty(HostEventTarget, "name", { value: "EventTarget" })
+  const win = new HostEventTarget()
+  class Document extends HostEventTarget {
     get visibilityState() { return this._visibility || "visible" }
     get scripts() { return this._scripts || [] }
     getElementsByTagName(tag) { return tag === "*" ? [{}, ...(this._elements || [])] : [] } // <html>, plus any the test adds

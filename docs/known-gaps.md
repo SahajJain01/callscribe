@@ -63,7 +63,6 @@ These were found or deferred during the November 2026 audit and fixes (0.3.0). N
 
 - No e2e test checks that the view stays put when older lines load, or that rows already on screen update when a line goes final, is renamed or is dropped. The reviewers' probes showed all of these work.
 - The e2e check that a new line keeps the view runs at the top of the transcript, so it can't fail.
-- `npm test` prints `MODULE_TYPELESS_PACKAGE_JSON` warnings. Removing them needs a file-layout change.
 - Not browser-tested:
   - the offscreen document's sender check;
   - a frozen tab's liveness probe timing out;
