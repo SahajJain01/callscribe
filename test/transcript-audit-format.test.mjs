@@ -37,9 +37,9 @@ test("F5 estimated flag: merged turn whose FIRST line is live but later estimate
   // The displayed time is the first line's (live) start: it should NOT be marked ~
   assert.equal(t[0].estimated, false)
 })
-test("F6 utterance before session start renders 00:00:00 silently", () => {
+test("F6 an utterance from before the session start renders ~00:00:00", () => {
   const md = formatTranscript({ platformName: "Google Meet", startedAt: 10000, endedAt: 20000, utterances: [{ speaker: "A", text: "hi", start: 5000, end: 6000 }] })
-  assert.match(md, /`00:00:00`/)
+  assert.match(md, /`~00:00:00`/)
 })
 test("F7 fileBase with title of only non-latin chars (CJK) drops title", () => {
   const b = fileBase({ startedAt: Date.UTC(2026, 0, 1), platformName: "Google Meet", title: "週次定例" })

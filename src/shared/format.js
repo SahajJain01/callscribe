@@ -88,6 +88,11 @@ export function turns(utterances) {
   return out
 }
 
+// A session that carries a call on starts its clock at the wake-up; lines the earlier session
+// had not stored keep their real start. One a full second or more before the start is early.
+const EARLY_MS = 1000
+const EARLY_NOTE = "- Lines marked ~00:00:00 were said before this part of the call began. The first part is in an earlier transcript."
+
 // opts.audioFile: the audio file actually written next to this transcript (a name), or null
 // when the audio couldn't be saved. Left out: the name it would get (base name and the type
 // it was recorded in).
@@ -113,9 +118,11 @@ export function formatTranscript(session, opts = {}) {
     lines.push(file ? `- Audio backup: ${inline(file)} (${where})` : "- Audio backup: not saved")
   }
   if (session.url) lines.push(`- Link: ${link(session.url)}`)
+  const early = (t) => start - t.start >= EARLY_MS
   if (ts.some((t) => t.estimated)) lines.push("- Times marked ~ are estimates: those captions reached the page in a batch, not live.")
+  if (ts.some(early)) lines.push(EARLY_NOTE)
   lines.push("", "---", "")
   if (!ts.length) lines.push("_No captions were captured. Were captions turned on?_", "")
-  for (const t of ts) lines.push(`**${inline(t.speaker)}** \`${t.estimated ? "~" : ""}${clock(t.start - start)}\``, line(t.text), "")
+  for (const t of ts) lines.push(`**${inline(t.speaker)}** \`${t.estimated || early(t) ? "~" : ""}${clock(t.start - start)}\``, line(t.text), "")
   return lines.join("\n")
 }

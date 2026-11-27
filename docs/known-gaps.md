@@ -32,7 +32,7 @@ These were found or deferred during the November 2026 audit and fixes (0.3.0). N
 - **Feed dying mid-speech.** The feed counts as running for 30 s after its last caption, and CC is pressed 8 s after it is seen down, so when the caption channel dies while people are talking the first press comes about 38 to 39 s after the last caption (it was 30 s before the 8 s grace was counted from the feed). Unless Meet's CC was already on, speech in that gap is not in the transcript; the audio, if recorded, has it.
 
 - **Sleep or a frozen tab mid-call.**
-  - When the tab wakes, the rest of the call is recorded as a second session.
+  - When the tab wakes, the rest of the call is recorded as a second session. Its transcript begins with whatever the first session had not stored, shown as `~00:00:00` with a header line saying so, and repeats nothing the first stored except a line that was still being spoken, which is written again in full.
   - A few seconds of audio are lost: everything from waking until the first write is refused.
   - With auto-save off, or while an export is waiting to retry, the rest of the call goes into the first entry instead, which keeps its early end time.
 - **Clock changes.** Sleep and clock changes aren't mapped onto a monotonic clock, so timestamps can be off across a sleep or a system clock change (lifecycle audit M2, a redesign). A backwards clock step can no longer give a negative duration.

@@ -93,7 +93,8 @@ cut off halfway, it resumes where it stopped, and each file is saved once. If th
 only asleep (the laptop slept or Chrome froze the tab) and you're still in the call when it
 wakes, the rest of the call is still recorded. If the first part's files were already being
 saved, the rest becomes a new entry with its own files, and the first part's files are left
-as they were.
+as they were. The new entry's transcript starts with any lines the first part missed, marked
+`~00:00:00`, and repeats only a line that was still being spoken, in full.
 
 If CallScribe's page scripts don't answer in a call tab (no audio and no caption feed), the
 overlay says "Audio isn't recording in this tab. Reload the tab" after a few seconds.

@@ -80,3 +80,46 @@ test("the audio line names the file that was actually saved (lifecycle F9)", () 
   assert.match(none, /^- Audio backup: not saved$/m)
   assert.doesNotMatch(none, /\.webm/)
 })
+
+// LC-8: a session that carries a call on starts its clock at the wake-up; lines the earlier
+// session had not stored keep their real start, before this session's.
+const S = Date.UTC(2026, 10, 28, 3, 0, 0)
+const md = (utterances) => formatTranscript({ platformName: "Google Meet", startedAt: S, endedAt: S + 60000, utterances })
+const u = (speaker, text, start, extra) => ({ speaker, device: speaker, text, start: S + start, end: S + start + 1000, ...extra })
+const BATCH = "- Times marked ~ are estimates: those captions reached the page in a batch, not live."
+const EARLY_NOTE = "- Lines marked ~00:00:00 were said before this part of the call began. The first part is in an earlier transcript."
+
+test("LC-8: lines from before the session start are marked ~00:00:00 and explained", () => {
+  const out = md([u("Ann", "two minutes before", -120000), u("Bob", "live across the wake", -3000), u("Ann", "after", 10000)])
+  assert.ok(out.includes("**Ann** `~00:00:00`\ntwo minutes before"), out)
+  assert.ok(out.includes("**Bob** `~00:00:00`\nlive across the wake"), out)
+  assert.ok(out.includes("**Ann** `00:00:10`\nafter"), out)
+  const ls = out.split("\n")
+  assert.equal(ls.filter((l) => l === EARLY_NOTE).length, 1, out)
+  assert.ok(ls.indexOf(EARLY_NOTE) < ls.indexOf("---"), out)
+  assert.ok(!ls.includes(BATCH), out)
+})
+
+test("LC-8: a line that starts under a second before the session is a normal first line", () => {
+  const out = md([u("Ann", "first words", -999), u("Bob", "next", 5000)])
+  assert.ok(out.includes("**Ann** `00:00:00`\nfirst words"), out)
+  assert.ok(!out.includes("~"), out)
+  assert.ok(!out.split("\n").includes(EARLY_NOTE), out)
+  assert.ok(md([u("Ann", "one second early", -1000)]).includes("`~00:00:00`"))
+})
+
+test("LC-8: batch estimates keep their own note; both notes show when both kinds are there", () => {
+  const both = md([u("Ann", "before", -60000), u("Bob", "batch", 20000, { estimated: true })])
+  const ls = both.split("\n")
+  assert.ok(ls.includes(BATCH), both)
+  assert.ok(ls.includes(EARLY_NOTE), both)
+  assert.ok(both.includes("**Bob** `~00:00:20`"), both)
+  const batchOnly = md([u("Bob", "batch", 20000, { estimated: true })]).split("\n")
+  assert.ok(batchOnly.includes(BATCH))
+  assert.ok(!batchOnly.includes(EARLY_NOTE))
+})
+
+test("LC-8: a turn that begins before the session and runs into it is one paragraph at ~00:00:00", () => {
+  const out = md([u("Ann", "started before", -2000), u("Ann", "and went on", 500)])
+  assert.ok(out.includes("**Ann** `~00:00:00`\nstarted before and went on"), out)
+})
