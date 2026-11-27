@@ -14,7 +14,6 @@ export async function createSession(s) {
   store.sessions.set(s.id, clone(s))
   return { result: "created", session: clone(s) }
 }
-export async function putSession(s) { await tick(); store.sessions.set(s.id, clone(s)) }
 export async function updateSession(id, fn) {
   await tick()
   const cur = clone(store.sessions.get(id))

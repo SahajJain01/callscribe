@@ -69,12 +69,6 @@ export async function createSession(s) {
   return { result, session: cur || s }
 }
 
-export async function putSession(s) {
-  const tx = (await db()).transaction("sessions", "readwrite")
-  tx.objectStore("sessions").put(s)
-  return done(tx)
-}
-
 /** Read-modify-write in one transaction so concurrent messages don't clobber each other.
  * fn may return false to leave the row as it is. */
 export async function updateSession(id, fn) {

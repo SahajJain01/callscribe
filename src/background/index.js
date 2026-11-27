@@ -29,9 +29,15 @@ async function settings() {
   return { ...DEFAULTS, ...(r.settings || {}) }
 }
 
+// Keys of settings the extension still has; anything else (e.g. hideCaptions, removed in 0.3.1) is dropped on install/update.
+const SETTING_KEYS = [...Object.keys(DEFAULTS), "captionLang"]
+
 chrome.runtime.onInstalled.addListener(async () => {
   const r = await chrome.storage.local.get("settings")
-  await chrome.storage.local.set({ settings: { ...DEFAULTS, ...(r.settings || {}) } })
+  const stored = { ...DEFAULTS, ...(r.settings || {}) }
+  const kept = {}
+  for (const k of SETTING_KEYS) if (k in stored) kept[k] = stored[k]
+  await chrome.storage.local.set({ settings: kept })
   sweep()
 })
 
@@ -249,7 +255,7 @@ async function clearBadgeIfIdle(tabId, endedId) {
 // "finalized" (already ended, e.g. as stale while the tab slept): it carries on in a new session.
 const NOT_YOURS = { error: "not this tab's session", fatal: true, closed: "deleted" }
 const CLOSED = (st) => st === "running" || st === "done" || st === "failed" || st === "canceled"
-const LIBRARY = new Set(["list", "get", "delete", "export", "export-transcript", "export-audio", "chunks-for"])
+const LIBRARY = new Set(["list", "get", "delete", "export", "export-transcript", "export-audio"])
 
 /** Session-row write from the tab that owns it. fn(cur) as for updateSession. */
 async function ownWrite(id, sender, fn) {
@@ -282,7 +288,6 @@ async function handle(msg, sender) {
         if (s && !s.endedAt) await clearBadgeIfIdle(s.tabId, msg.id)
         return { ok: true }
       }
-      case "chunks-for": return { chunks: (await db.getChunks(msg.id)).length }
     }
   }
   // Everything else is a session message from a call tab.

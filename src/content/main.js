@@ -37,7 +37,7 @@
   const END_GRACE_MS = 4000
   const SAVE_EVERY_MS = 3000
   const STOP_WAIT_MS = 6000
-  const MAX_CHUNK_BYTES = 16 * 1024 * 1024
+  const MAX_CHUNK_BYTES = 2 * 1024 * 1024 // MAX_CHUNK_BYTES in src/shared/lifecycle.js: the worker refuses more
   const MAX_DC_BYTES = 1024 * 1024
   const AUDIO_MIME = /^audio\/(webm|ogg)(;|$)/
   // Page code flapping the call UI must not mass-create sessions (and downloads).

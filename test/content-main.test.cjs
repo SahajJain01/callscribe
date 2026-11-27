@@ -127,6 +127,14 @@ test("chunk checks: ArrayBuffer only, size cap, strictly increasing seq (securit
   assert.deepEqual(c.ofType(c.sent, "audio-chunk").map((m) => m.seq), [0, 2])
 })
 
+test("a chunk over 2 MB is dropped in the tab; one of exactly 2 MB is sent", async () => {
+  const { c, id } = await joined()
+  c.fromPage({ type: "chunk", id, seq: 0, mime: "audio/webm", buf: new ArrayBuffer(2 * 1024 * 1024 + 1) })
+  assert.equal(c.ofType(c.sent, "audio-chunk").length, 0)
+  c.fromPage({ type: "chunk", id, seq: 0, mime: "audio/webm", buf: new ArrayBuffer(2 * 1024 * 1024) })
+  assert.equal(c.ofType(c.sent, "audio-chunk").length, 1)
+})
+
 test("window messages are not listened to at all (security I1)", async () => {
   const { c, id } = await joined()
   const ev = new Event("message")

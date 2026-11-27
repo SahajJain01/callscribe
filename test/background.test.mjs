@@ -123,6 +123,26 @@ test("the worker stores the recorder's start once, within the session", async ()
   assert.match(text, /^- Audio backup: .+\.webm \(starts 00:12:00 into the call: subtract that from the times below\)$/m)
 })
 
+test("the worker stores a chunk of exactly 2 MB", async () => {
+  const bg = await loadBackground()
+  const id = "google-meet-two-m2222"
+  assert.deepEqual(await bg.send(startMsg(id), bg.fromTab(5)), { ok: true })
+  const b64 = Buffer.alloc(2097152).toString("base64")
+  assert.deepEqual(await bg.send({ type: "audio-chunk", id, seq: 0, mime: "audio/webm", b64 }, bg.fromTab(5)), { ok: true })
+  assert.equal(bg.store.chunks.size, 1)
+})
+
+test("an install or update keeps the known settings and drops keys the extension no longer has", async () => {
+  const bg = await loadBackground({ settings: { hideCaptions: true, recordAudio: false, captionLang: "vi-VN" } })
+  await Promise.all(bg.listeners.installed.map((f) => f({ reason: "update" })))
+  assert.deepEqual(bg.settings.settings, { recordAudio: false, includeMic: true, autoCaptions: true, showOverlay: true, autoDownload: true, folder: "CallScribe", captionLang: "vi-VN" })
+})
+
+test("chunks-for is not a message any more", async () => {
+  const bg = await loadBackground()
+  assert.deepEqual(await bg.send({ type: "chunks-for", id: "x" }, bg.popup), { error: "not allowed", fatal: true })
+})
+
 test("a session-update followed at once by session-end (page closing) is stored before the session is ended (LC-2)", async () => {
   const bg = await loadBackground({ tabs: new Map([[5, () => ({ session: null })]]) })
   const id = "google-meet-zzz-z9999"
