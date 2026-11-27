@@ -24,16 +24,34 @@ test("manifest.json and package.json carry the same version", () => {
 })
 
 test("every file manifest.json names exists", () => {
-  const named = [
-    ...manifest.content_scripts.flatMap((cs) => cs.js),
-    manifest.background.service_worker,
-    manifest.action.default_popup,
-    ...Object.values(manifest.icons),
-    ...Object.values(manifest.action.default_icon),
-  ]
-  assert.ok(named.length > 10, `only ${named.length} paths found`)
-  const missing = named.filter((p) => !existsSync(join(root, p)))
+  const sections = {
+    content_scripts: manifest.content_scripts.flatMap((cs) => cs.js),
+    "background.service_worker": [manifest.background.service_worker],
+    "action.default_popup": [manifest.action.default_popup],
+    icons: Object.values(manifest.icons),
+    "action.default_icon": Object.values(manifest.action.default_icon),
+  }
+  for (const [name, paths] of Object.entries(sections)) assert.ok(paths.length > 0 && paths.every(Boolean), `no paths read from ${name}`)
+  const missing = Object.values(sections).flat().filter((p) => !existsSync(join(root, p)))
   assert.deepEqual(missing, [])
+})
+
+// ES modules (the worker, offscreen, popup and the shared files they import) begin a line with
+// import or export; content and page scripts never do. Each file goes to Node on stdin with its
+// type named: with a file path, Node 22 and 24 accept a broken module in this typeless package.
+const isModule = (source) => /^(import|export)[\s{*]/m.test(source)
+const syntaxError = (source) => {
+  const type = isModule(source) ? "module" : "commonjs"
+  const r = spawnSync(process.execPath, [`--input-type=${type}`, "--check"], { input: source, encoding: "utf8" })
+  return r.status === 0 ? null : r.stderr.split("\n").filter(Boolean).slice(0, 4).join("\n")
+}
+
+test("the syntax check rejects a broken module and a broken script, and passes good ones", () => {
+  assert.ok(syntaxError("export const a = 1\nconst b = ;\n"))
+  assert.ok(syntaxError("import { x } from \"./x.js\"\nconst b = ;\n"))
+  assert.ok(syntaxError("(() => {\n  const b = ;\n})()\n"))
+  assert.equal(syntaxError("export const a = 1\n"), null)
+  assert.equal(syntaxError("(() => {\n  const a = 1\n})()\n"), null)
 })
 
 test("every src file parses", () => {
@@ -41,8 +59,8 @@ test("every src file parses", () => {
   assert.ok(files.length > 0)
   const failed = []
   for (const f of files) {
-    const r = spawnSync(process.execPath, ["--check", join(root, "src", f)], { encoding: "utf8" })
-    if (r.status !== 0) failed.push(`${f}: ${r.stderr}`)
+    const err = syntaxError(readFileSync(join(root, "src", f), "utf8"))
+    if (err) failed.push(`${f}: ${err}`)
   }
   assert.deepEqual(failed, [])
 })
