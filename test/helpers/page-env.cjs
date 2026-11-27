@@ -127,15 +127,17 @@ function createPage(opts = {}) {
     get channel() { return this._channel }
   }
   class RTCDataChannel extends EventTarget {
-    constructor(label) {
+    constructor(label, state = "open") {
       super()
       this._label = label
-      this._state = "open"
+      this._state = state
       this.sent = []
     }
     get label() { return this._label }
     get readyState() { return this._state }
     send(d) { append(this.sent, d) }
+    opened() { this._state = "open"; fire(this, new FakeEvent("open")) } // the connection came up
+    closed() { this._state = "closed"; fire(this, new FakeEvent("close")) } // ...or went away
   }
   class PeerConnection extends EventTarget {
     constructor() {
@@ -153,8 +155,8 @@ function createPage(opts = {}) {
       fire(this, new RTCTrackEvent("track", { track }))
     }
     close() { this._conn = "closed"; this._sig = "closed" } // no event, like Chrome
-    createDataChannel(label) {
-      const ch = new RTCDataChannel(label)
+    createDataChannel(label, init) {
+      const ch = new RTCDataChannel(label, init && init.state)
       append(this.channels, ch)
       return ch
     }

@@ -170,6 +170,74 @@ test("meet channels: dc-hello reports open channels over the channel", async () 
   assert.deepEqual(of(p, "dc-open").map((m) => m.label), ["collections"])
 })
 
+// --- TR-04: Meet replaces its connection, and with it the caption channel. Only the close of
+// the channel last reported open may tell the content script the feed is gone.
+test("meet channels: the old caption channel closing after its replacement opened posts no dc-close (TR-04)", async () => {
+  const p = meet()
+  const ch1 = new p.win.RTCPeerConnection().createDataChannel("captions_v2")
+  const ch2 = new p.win.RTCPeerConnection().createDataChannel("captions_v2")
+  await p.flush()
+  assert.equal(of(p, "dc-open").length, 2) // control: both reported open
+  p.fromPage.length = 0
+  ch1.closed()
+  await p.flush()
+  assert.deepEqual(p.fromPage, [])
+  p.toPage({ type: "dc-send", label: "captions_v2", buf: new Uint8Array([8]).buffer })
+  await p.flush()
+  assert.equal(ch2.sent.length, 1)
+  assert.equal(of(p, "dc-sent")[0].ok, true)
+  p.fromPage.length = 0
+  ch2.closed()
+  await p.flush()
+  assert.deepEqual(of(p, "dc-close").map((m) => m.label), ["captions_v2"])
+})
+
+test("meet channels: the open channel closing while its replacement is still connecting is reported, and requests reach it until then (TR-04)", async () => {
+  const p = meet()
+  const ch1 = new p.win.RTCPeerConnection().createDataChannel("captions_v2")
+  const ch2 = new p.win.RTCPeerConnection().createDataChannel("captions_v2", { state: "connecting" })
+  await p.flush()
+  assert.equal(of(p, "dc-open").length, 1)
+  p.toPage({ type: "dc-send", label: "captions_v2", buf: new Uint8Array([8]).buffer })
+  await p.flush()
+  assert.equal(ch1.sent.length, 1)
+  assert.equal(ch2.sent.length, 0)
+  assert.equal(of(p, "dc-sent")[0].ok, true)
+  p.fromPage.length = 0
+  p.toPage({ type: "dc-hello" })
+  await p.flush()
+  assert.equal(of(p, "dc-open").length, 1)
+  p.fromPage.length = 0
+  ch1.closed()
+  ch2.opened()
+  await p.flush()
+  assert.deepEqual(p.fromPage.map((m) => m.type), ["dc-close", "dc-open"])
+  p.toPage({ type: "dc-send", label: "captions_v2", buf: new Uint8Array([9]).buffer })
+  await p.flush()
+  assert.equal(ch2.sent.length, 1)
+})
+
+test("meet channels: a content script that attaches late is told about the one open channel of each label", async () => {
+  const p = meet()
+  const cap1 = new p.win.RTCPeerConnection().createDataChannel("captions_v2", { state: "connecting" })
+  cap1.opened()
+  const col1 = new p.win.RTCPeerConnection().createDataChannel("collections")
+  new p.win.RTCPeerConnection().createDataChannel("captions_v2")
+  cap1.closed()
+  const col2 = new p.win.RTCPeerConnection().createDataChannel("collections")
+  col1.closed()
+  await p.flush()
+  assert.equal(of(p, "dc-close").length, 0)
+  p.fromPage.length = 0
+  p.toPage({ type: "dc-hello" })
+  await p.flush()
+  assert.deepEqual(of(p, "dc-open").map((m) => m.label).sort(), ["captions_v2", "collections"])
+  p.fromPage.length = 0
+  col2.closed()
+  await p.flush()
+  assert.deepEqual(of(p, "dc-close").map((m) => m.label), ["collections"])
+})
+
 // --- Task 1 review I2: page code holding Meet's data channel (it can always get it, e.g. by
 // wrapping createDataChannel after us) must not be able to inject caption frames.
 test("meet channels: message/open/close events dispatched by page code are ignored (I2)", async () => {

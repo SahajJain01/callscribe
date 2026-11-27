@@ -103,7 +103,7 @@
   // The bridge may have run before us (Chrome doesn't keep order between worlds): ask it again.
   try { call(dispatch, window, new NativeEvent(READY)) } catch {}
 
-  const channels = new NativeMap() // label -> newest RTCDataChannel
+  const channels = new NativeMap() // label -> the channel last reported open
   const tapped = new NativeWeakSet()
   const pcs = new NativeWeakSet()
   const labelOf = (ch) => { try { return call(dcLabel, ch) } catch { return "" } }
@@ -136,7 +136,9 @@
     const label = labelOf(ch)
     if (!isLabel(label) || call(weak.has, tapped, ch)) return
     call(weak.add, tapped, ch)
-    call(map.set, channels, label, ch)
+    // A channel counts only once it is open, and only the current one's close is reported: Meet
+    // may open a replacement before the old channel closes (TR-04), and until the replacement
+    // opens, requests still go to the old one.
     listen(ch, "message", (e) => {
       if (trusted(e)) forward(label, "in", call(messageData, e))
     })
@@ -147,7 +149,8 @@
     })
     listen(ch, "close", (e) => {
       if (!trusted(e)) return
-      if (call(map.get, channels, label) === ch) call(map.delete, channels, label)
+      if (call(map.get, channels, label) !== ch) return
+      call(map.delete, channels, label)
       post({ type: "dc-close", label })
     })
     // Watch Meet's own requests (CC on/off) so the content script knows the current state.
@@ -156,7 +159,10 @@
       try { forward(label, "out", data) } catch {}
       return apply(dcSend, this, arguments)
     }
-    if (isOpen(ch)) post({ type: "dc-open", label })
+    if (isOpen(ch)) {
+      call(map.set, channels, label, ch)
+      post({ type: "dc-open", label })
+    }
   }
 
   function handle(m) {

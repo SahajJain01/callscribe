@@ -440,3 +440,74 @@ test("a reply to a request for another language while the feed is down changes n
     assert.equal(requests().length, n, "asked again before ours was answered")
   }
 })
+
+// --- TR-04: the page script (src/page/meet-channels.js) and the stream wired together. Meet
+// replaces its connection; the old caption channel's close comes after the new one opened.
+const { createPage } = require("./helpers/page-env.cjs")
+
+function wired(t) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1e12 })
+  const p = createPage()
+  p.win.location.hostname = "meet.google.com"
+  p.load("src/page/meet-channels.js")
+  p.connect()
+  const got = []
+  const lang = { v: "en-US" }
+  const st = meet.createCaptionStream({ toPage: (m) => p.toPage(m), onUtterance: (u) => got.push(u.text), onName() {}, language: () => lang.v })
+  let seen = 0
+  async function pump() {
+    for (let i = 0; i < 5; i++) {
+      await p.flush()
+      while (seen < p.fromPage.length) st.handle(p.fromPage[seen++])
+    }
+  }
+  const requests = (ch) => ch.sent.map((b) => P.decodeOutgoing(new Uint8Array(b))).filter((d) => d && d.kind === "language" && d.seq >= 100000)
+  const receive = (ch, buf) => p.fire(ch, new p.MessageEvent("message", { data: buf }))
+  return { p, st, got, lang, pump, requests, receive }
+}
+
+async function replaced(t) {
+  const w = wired(t)
+  const { p, st, pump, requests, receive } = w
+  const ch1 = new p.win.RTCPeerConnection().createDataChannel("captions_v2")
+  await pump()
+  st.start()
+  await pump()
+  receive(ch1, reply(requests(ch1).at(-1).seq))
+  await pump()
+  assert.ok(st.active()) // control: the feed is live on the first channel
+  const ch2 = new p.win.RTCPeerConnection().createDataChannel("captions_v2")
+  await pump()
+  assert.equal(requests(ch2).length, 1) // control: the new channel is asked
+  receive(ch2, reply(requests(ch2)[0].seq))
+  await pump()
+  ch1.closed()
+  await pump()
+  return { ...w, ch1, ch2 }
+}
+
+test("TR-04: after Meet replaced its caption channel, Meet's CC off is still answered with a new request", async (t) => {
+  const { ch2, pump, requests, receive } = await replaced(t)
+  const n = requests(ch2).length
+  ch2.send(P.encodeLanguage(9, "").buffer) // the user turns CC off in Meet
+  await pump()
+  receive(ch2, reply(9))
+  await pump()
+  t.mock.timers.tick(1000)
+  await pump()
+  assert.ok(requests(ch2).length > n, "no request after Meet's CC off")
+})
+
+test("TR-04: after Meet replaced its caption channel, a caption-language change is requested and captions come through", async (t) => {
+  const { ch2, st, got, lang, pump, requests, receive } = await replaced(t)
+  const n = requests(ch2).length
+  lang.v = "vi-VN"
+  st.languageChanged()
+  await pump()
+  const asked = requests(ch2).slice(n)
+  assert.deepEqual(asked.map((r) => r.lang), ["vi-VN"])
+  receive(ch2, reply(asked[0].seq))
+  receive(ch2, tagged(5, 1, "xin chào", "vi-VN"))
+  await pump()
+  assert.deepEqual(got, ["xin chào"])
+})
