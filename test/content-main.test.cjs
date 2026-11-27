@@ -83,6 +83,14 @@ test("includeMic changes mid-call reconfigure the recorder and the overlay follo
   assert.deepEqual(c.ofType(c.toPage, "config").map((m) => [m.id, m.includeMic]), [[id, false], [id, true]])
 })
 
+test("without languages.js the stored settings still apply", async () => {
+  const { c } = await joined({ languages: false, settings: { includeMic: false } })
+  const start = c.ofType(c.toPage, "start")[0]
+  assert.ok(start, "recorder never started")
+  assert.equal(start.includeMic, false)
+  assert.deepEqual(c.errors, [])
+})
+
 // LC-4: audio turned on mid-call starts its file late; the worker needs to know when.
 test("audio-started carries the time the recorder started", async () => {
   const { c, id } = await joined({ settings: { recordAudio: false } })

@@ -130,7 +130,8 @@ Each platform is one small adapter file in `src/content/adapters/`, registered o
 ```
 
 Then add the host to `host_permissions` and a `content_scripts` entry in `manifest.json`
-(`merge.js`, your adapter, `overlay.js`, `main.js`), and the host to the audio-hook and
+(`merge.js`, `languages.js`, your adapter, `overlay.js`, `main.js`, and `meet-proto.js` only if the
+adapter decodes a data channel), and the host to the audio-hook and
 `bridge.js` entries. Audio capture is generic: any call app that uses WebRTC in the page
 works without platform code.
 

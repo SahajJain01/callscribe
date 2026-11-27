@@ -143,7 +143,8 @@ function createContent(opts = {}) {
   // merge.js is loaded outside the vm, so its default clock would be the real one: use the fake clock.
   const CaptionTracker = class extends merge.CaptionTracker { constructor(n = () => now) { super(n) } }
   const UtteranceTracker = class extends merge.UtteranceTracker { constructor(n = () => now) { super(n) } }
-  const CallScribe = { ...merge, ...languages, CaptionTracker, UtteranceTracker, adapters: [adapter], createOverlay, bridge }
+  // opts.languages === false: a platform whose manifest entry leaves out languages.js.
+  const CallScribe = { ...merge, ...(opts.languages === false ? {} : languages), CaptionTracker, UtteranceTracker, adapters: [adapter], createOverlay, bridge }
   const ctx = {
     window: win, document: doc, location: { href: "https://app.slack.com/client", hostname: "app.slack.com" },
     chrome, CallScribe, MutationObserver, setTimeout, clearTimeout, setInterval, clearInterval: clearTimeout,

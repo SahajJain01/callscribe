@@ -216,7 +216,9 @@
     const nav = typeof navigator !== "undefined" ? navigator : {}
     return nav.languages && nav.languages.length ? [...nav.languages] : [nav.language]
   }
-  const captionLanguage = () => CS.resolveCaptionLanguage(settings.captionLang, browserLangs())
+  // languages.js is optional for platforms without a caption stream: no language then.
+  const captionLanguage = () =>
+    typeof CS.resolveCaptionLanguage === "function" ? CS.resolveCaptionLanguage(settings.captionLang, browserLangs()) : undefined
   const stream = adapter.createCaptionStream
     ? adapter.createCaptionStream({
         toPage,
