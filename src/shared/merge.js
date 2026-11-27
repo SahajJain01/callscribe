@@ -770,7 +770,7 @@
           return this.add(u, t)
         }
         this.versions.set(key, u.version)
-        this._update(e, key, text, !!u.final, t)
+        this._update(e, key, text, !!u.final, t, u.version > last)
         return
       }
       if (e) {
@@ -822,7 +822,7 @@
         this.byKey.set(key, twin)
         this.versions.set(key, u.version)
         twin.keys.set(key, this._record(text, t, epoch, false))
-        this._update(twin, key, text, !!u.final, t)
+        this._update(twin, key, text, !!u.final, t, true)
         return
       }
       if (!this.unnamed.has(u.device)) this.unnamed.set(u.device, this.unnamed.size + 1)
@@ -893,15 +893,23 @@
     // An update under one id of a line fed under several. The id's own text is recorded; if it is
     // different speech from another live id's text, the id leaves the line (_split). Otherwise the
     // line's text is written (_write), then finals, refolds and releases are settled (_settle).
-    _update(e, key, text, final, t) {
+    // The id's final flag follows its latest version (`higher`: above the last one seen under key):
+    // a higher version that is not final clears it, as on a line with one id; a re-delivery never
+    // does. A released line gets its per-id texts back before an update changes it.
+    _update(e, key, text, final, t, higher) {
       const rec = e.keys.get(key)
+      const reopened = higher && !final && rec.final
+      if (e.released && (reopened || (text && text !== e.text))) this._unrelease(e)
       rec.last = t
-      if (final && !rec.final) {
+      if (reopened) {
+        rec.final = false
+        rec.finalOrder = 0
+      } else if (final && !rec.final) {
         rec.final = true
         rec.finalOrder = ++this.finalCount
       }
       if (text) {
-        rec.text = text
+        if (!e.released) rec.text = text
         if (!rec.stale) {
           for (const [k, o] of e.keys) {
             if (k === key || o.stale || !differentSpeech(text, recText(e, o), this.stats)) continue
@@ -937,13 +945,16 @@
     }
 
     // After a change to line e: finals decide, then it and the entries split off it fold back
-    // where they start the same way again, then texts nobody needs are released.
+    // where they start the same way again (or, split by finals, where the finals agree again),
+    // then texts nobody needs are released.
     _settle(e, t) {
       if (e.gone) return
       this._decideFinals(e, t)
       e.final = [...e.keys.values()].some((r) => r.final)
       if (e.splitFrom && this._refold(e)) return this._settle(e.splitFrom, t)
+      if (e.finalFrom && this._rejoin(e)) return this._settle(e.finalFrom, t)
       for (const s of e.splits) if (this._refold(s)) return this._settle(e, t)
+      for (const s of e.finalSplits.values()) if (this._rejoin(s)) return this._settle(e, t)
       this._release(e)
     }
 
@@ -966,8 +977,9 @@
 
     // Ids `ks` leave line e for an entry of their own, starting when they were first heard. The
     // line keeps its other ids: their longest text, from the earliest of their starts to the latest
-    // of their updates. A different-speech split may fold back (splits); a finals one never does,
-    // and later ids with the same final join it (finalSplits).
+    // of their updates. A different-speech split may fold back (splits); a finals one rejoins once
+    // the finals agree again (_rejoin), and later ids with the same final join it while its text
+    // still has those letters (finalSplits).
     _split(e, ks, byFinals, t) {
       this._unrelease(e)
       const recs = ks.map((k) => [k, e.keys.get(k)])
@@ -975,14 +987,16 @@
       const [k0, r0] = recs[0]
       const text = recText(e, r0)
       let x = byFinals ? e.finalSplits.get(ck(text)) : undefined
-      if (x && !x.gone) {
+      if (x && !x.gone && ck(x.text) === ck(text)) {
         this._unrelease(x)
         for (const [k, r] of recs) x.keys.set(k, r)
       } else {
         x = { device: e.device, epoch: r0.epoch, text, start: t, end: t, version: this.versions.get(k0) || 0, final: false,
           keys: new Map(recs), src: k0, splits: new Set(), finalSplits: new Map() }
-        if (byFinals) e.finalSplits.set(ck(text), x)
-        else {
+        if (byFinals) {
+          x.finalFrom = e
+          e.finalSplits.set(ck(text), x)
+        } else {
           x.splitFrom = e
           e.splits.add(x)
         }
@@ -1021,11 +1035,40 @@
           if (differentSpeech(recText(s, r), recText(line, o), this.stats)) return false
         }
       }
+      this._join(s, line)
+      return true
+    }
+
+    // Entry s, split off its line by finals, joins it again once each of the two has a live final
+    // and all live finals of both have the same letters (finals decide, on the finals as they
+    // stand: an id may send another final after its first).
+    _rejoin(s) {
+      const line = s.finalFrom
+      if (s.gone || line.gone) return false
+      let c
+      for (const e of [s, line]) {
+        let seen = false
+        for (const r of e.keys.values()) {
+          if (r.stale || !r.final) continue
+          const f = ck(recText(e, r))
+          if (c === undefined) c = f
+          else if (f !== c) return false
+          seen = true
+        }
+        if (!seen) return false
+      }
+      this._join(s, line)
+      return true
+    }
+
+    // Entry s leaves for good and its ids, and the entries split off it, move to line.
+    _join(s, line) {
       this._unrelease(s)
       this._unrelease(line)
       this.entries.splice(this.entries.indexOf(s), 1)
       s.gone = true
       line.splits.delete(s)
+      for (const [c, x] of line.finalSplits) if (x === s) line.finalSplits.delete(c)
       for (const [k, r] of s.keys) {
         line.keys.set(k, r)
         this.byKey.set(k, line)
@@ -1034,14 +1077,16 @@
         x.splitFrom = line
         line.splits.add(x)
       }
-      for (const [c, x] of s.finalSplits) if (!line.finalSplits.has(c)) line.finalSplits.set(c, x)
+      for (const [c, x] of s.finalSplits) {
+        x.finalFrom = line
+        if (!line.finalSplits.has(c)) line.finalSplits.set(c, x)
+      }
       if (ck(s.text).startsWith(ck(line.text)) && s.text !== line.text) {
         line.text = s.text
         line.src = s.src
       }
       this._reshape(line)
       this.dirty = true
-      return true
     }
 
     // Id `key` restarted under us: it leaves line e without taking anything with it.
