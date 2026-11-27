@@ -33,7 +33,7 @@ These were found or deferred during the November 2026 audit and fixes (0.3.0). N
   - With auto-save off, or while an export is waiting to retry, the rest of the call goes into the first entry instead, which keeps its early end time.
 - **Clock changes.** Sleep and clock changes aren't mapped onto a monotonic clock, so timestamps can be off across a sleep or a system clock change (lifecycle audit M2, a redesign). A backwards clock step can no longer give a negative duration.
 - **Storage is not incremental.** Each save rewrites the whole transcript (lifecycle audit M3, a redesign). The 30-day retention bounds how much is kept.
-- **Long calls, scrolled back.** If the user scrolls the expanded overlay all the way back on a call of about 2,000 lines, a line inserted or dropped near the top re-renders every row below it, a 70–100 ms hitch. The fix is to trim rows far below the view while not following the latest line, or to detect a single splice (`src/content/overlay.js`).
+- **Long calls, scrolled back.** If the user scrolls the expanded overlay all the way back on a call of about 2,000 lines, a line inserted or dropped near the top re-renders every row below it, a 70–100 ms hitch. The fix is to trim rows far below the view while not following the latest line, or to detect a single splice (`src/content/overlay.js`). Loading older lines while scrolling back also costs more the more rows are mounted: in the overlay e2e on 2026-11-28 each 60-line load cost 11–19 ms of main-thread CPU with up to 300 rows mounted and 28–49 ms with 1,500 to 2,000.
 - **Very long calls.** The transcript is not merged incrementally: every save (each 3 s) and every overlay refresh after a caption change merges the whole call again.
   - With Meet's CC on while the feed works, the overlay re-merges at most once a second; with one source only, on every change.
   - A warm pass costs about 10–17 ms at 1,000 lines per source, 19–28 ms at 2,000 and about 9–13 ms on a 90-minute call with about 1,200 feed lines and CC on (final review, load average 6–13). The first two were measured on a shared 8-core machine with a load average of 10–20.
@@ -61,8 +61,6 @@ These were found or deferred during the November 2026 audit and fixes (0.3.0). N
 
 ## Test debt
 
-- No e2e test checks that the view stays put when older lines load, or that rows already on screen update when a line goes final, is renamed or is dropped. The reviewers' probes showed all of these work.
-- The e2e check that a new line keeps the view runs at the top of the transcript, so it can't fail.
 - Not browser-tested:
   - the offscreen document's sender check;
   - a frozen tab's liveness probe timing out;
