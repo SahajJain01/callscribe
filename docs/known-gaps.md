@@ -53,7 +53,7 @@ These were found or deferred during the November 2026 audit and fixes (0.3.0). N
   - Slack caption rows outside the container are also read every 1 s.
 - **Page can still detect CallScribe.** Page scripts can see the overlay's `data-latest` attribute (the latest caption, which the page already has), the guard globals, and the wrapper functions' `toString`. They cannot read or change the recording.
 - **Render keepalive while hidden.** During a call in a hidden tab, the keepalive also runs the page's own animation callbacks. This is by design, so captions keep arriving, and it costs some CPU.
-- **Version mismatch.** The guarantee that a page can't interfere relies on Chrome running CallScribe's page scripts before any page script. This was verified only in Chromium 145. If that order changes, recording stops; nothing leaks.
+- **Version mismatch.** The guarantee that a page can't interfere relies on Chrome running CallScribe's page scripts before any page script. On 28 November 2026 the e2e suites passed on Chromium 145 (Chrome for Testing 145.0.7632.6) and Chrome for Testing 157 (157.0.8103.50); no other versions were tested. If that order changes, recording stops; nothing leaks.
 
 ## Not built (features)
 
