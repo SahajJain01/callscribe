@@ -243,3 +243,33 @@ test("LC-6: the worker sets no timer of its own to free an audio URL: a finished
   await quiet()
   assert.equal(bg.store.sessions.get(id).export.state, "done")
 })
+
+test("LC-3: a call deleted while a resumed export looks for the download an earlier worker started: that download is canceled and nothing else starts", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { bg } = await holding()
+  const id = "google-meet-find-i9999"
+  const name = "CallScribe/b.md"
+  // The earlier worker asked Chrome for the transcript and died before recording the id.
+  const dl = await bg.chrome.downloads.download({ url: "data:x", filename: name, conflictAction: "uniquify", saveAs: false })
+  assert.deepEqual(await bg.send(startMsg(id), bg.fromTab(5)), { ok: true })
+  Object.assign(bg.store.sessions.get(id), {
+    endedAt: Date.now(), todo: 1, audio: { chunks: 0, bytes: 0 },
+    export: { state: "running", owner: "dead-worker", attempts: 1, nextAttemptAt: 0, folder: "CallScribe", base: "b", files: { transcript: { state: "starting", name, requestedAt: 0 } }, log: [] },
+  })
+  let release
+  const gate = new Promise((r) => { release = r })
+  const search = bg.chrome.downloads.search
+  let searching = false
+  bg.chrome.downloads.search = async (q) => { if (q.query && !searching) { searching = true; await gate } return search(q) }
+  const swept = bg.sweep()
+  await quiet()
+  assert.equal(searching, true, "control: the resumed export is looking for the earlier download")
+  assert.deepEqual(await del(bg, id), { ok: true })
+  release()
+  await quiet()
+  assert.deepEqual(bg.log.canceled, [dl])
+  assert.equal(bg.downloads.get(dl).state, "interrupted")
+  assert.equal(bg.log.downloads.length, 1, "nothing else is started")
+  assert.equal(bg.store.sessions.has(id), false)
+  await settled(swept, "the sweep")
+})

@@ -126,8 +126,8 @@ class ExportStopped extends Error {
     this.deleted = deleted
   }
 }
-// Session id -> the download id its running job waits on (set once Chrome returned the id), so
-// Delete can cancel a download the row may not record yet (LC-3).
+// Session id -> the download id its running job waits on (set once Chrome returned the id, removed
+// once its outcome is seen), so Delete can cancel a download the row may not record yet (LC-3).
 const exporting = new Map()
 
 async function saveFile(id, kind, rec) {
@@ -148,7 +148,13 @@ async function ensureOutput(s, kind) {
   if (act === "keep" || act === "skip") return f
   if (act === "find") {
     const item = await findDownload(f)
-    f = item ? await saveFile(s.id, kind, { ...f, state: "in_progress", downloadId: item.id }) : undefined
+    try {
+      f = item ? await saveFile(s.id, kind, { ...f, state: "in_progress", downloadId: item.id }) : undefined
+    } catch (e) {
+      // Deleted while the search ran: Delete saw no id to cancel, so stop the found download here (LC-3).
+      if (e instanceof ExportStopped && e.deleted && item.state !== "complete") await chrome.downloads.cancel(item.id).catch(() => {})
+      throw e
+    }
   }
   if (L.isDownloading(f)) {
     const out = await waitDownload(f.downloadId, CHECK_WAIT_MS)
@@ -178,6 +184,7 @@ async function ensureOutput(s, kind) {
     exporting.set(s.id, downloadId)
     await saveFile(s.id, kind, { state: "in_progress", name, downloadId })
     out = await waitDownload(downloadId)
+    exporting.delete(s.id) // no longer waiting on it: Delete must not cancel a download whose outcome is seen
     return await saveFile(s.id, kind, { state: out.state === "missing" ? "interrupted" : out.state, name, downloadId, ...(out.filename ? { filename: out.filename } : {}), ...(out.error ? { error: out.error } : {}) })
   } catch (e) {
     // The call was deleted while its download was under way: stop it (LC-3).
