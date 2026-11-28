@@ -197,7 +197,11 @@ async function ensureOutput(s, kind) {
 
 // One run per session at a time (two finalizers, a sweep and a download event share it);
 // the durable claim keeps a second worker instance out and lets a later one resume.
+// A download event for a call whose export is already running joins that run, which may have
+// looked at the download before it finished: it is not lost, one more run follows (LC-5).
+const wakeAgain = new Set()
 const runExport = L.singleFlight(async (id) => {
+  wakeAgain.delete(id)
   let claimed = false
   let s = await serial(id, () => db.updateSession(id, (cur) => ((claimed = L.claimExport(cur, INSTANCE, Date.now())) ? cur : false)))
   if (!claimed) return
@@ -414,7 +418,10 @@ chrome.downloads.onChanged.addListener(async (d) => {
   if (!d.state || d.state.current === "in_progress") return
   for (const s of await db.todoSessions()) {
     const files = (s.export && s.export.files) || {}
-    if (Object.values(files).some((f) => f && f.downloadId === d.id)) runExport(s.id)
+    if (Object.values(files).some((f) => f && f.downloadId === d.id)) {
+      wakeAgain.add(s.id)
+      runExport(s.id).then(() => { if (wakeAgain.has(s.id)) runExport(s.id) })
+    }
   }
 })
 

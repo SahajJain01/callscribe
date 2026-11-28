@@ -90,6 +90,52 @@ test("LC-5: the popup's list says a job is waiting on Chrome", async (t) => {
   assert.deepEqual(listed.exportErrors, ["transcript: still downloading"])
 })
 
+test("LC-5: a download that finishes while the job waits on its other file wakes the job again: the call is saved without a sweep", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { bg, held } = await holding()
+  const id = "google-meet-late-c3333"
+  assert.deepEqual(await bg.send(startMsg(id), bg.fromTab(5)), { ok: true })
+  assert.deepEqual(await bg.send(chunk(id), bg.fromTab(5)), { ok: true })
+  const reply = bg.send(endMsg(id), bg.fromTab(5))
+  await quiet()
+  assert.deepEqual(exts(bg), ["webm"], "control: the audio download started first")
+  t.mock.timers.tick(60 * 1000) // the audio's 60 s wait ends with it still in progress
+  await quiet()
+  assert.deepEqual(exts(bg), ["webm", "md"], "control: the transcript started while the audio is still in progress")
+  held[0]("complete") // the audio's Save dialog is answered while the job waits on the transcript
+  await quiet()
+  held[1]("complete")
+  assert.deepEqual(await settled(reply, "the session-end reply"), { ok: true })
+  await quiet()
+  const s = bg.store.sessions.get(id)
+  assert.equal(s.export.state, "done", JSON.stringify({ export: s.export, errors: s.exportErrors }))
+  assert.equal(s.export.waiting, undefined)
+  assert.ok(s.exportDoneAt, "exportDoneAt is set")
+  assert.deepEqual(exts(bg), ["webm", "md"], "no second download")
+})
+
+test("LC-5: the wait on a download just started is still 60 s, not the 2 s of a second look", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { bg } = await holding()
+  const id = "google-meet-first-d4444"
+  assert.deepEqual(await bg.send(startMsg(id), bg.fromTab(5)), { ok: true })
+  let replied = false
+  const reply = bg.send(endMsg(id), bg.fromTab(5)).then((r) => ((replied = true), r))
+  await quiet()
+  assert.deepEqual(exts(bg), ["md"], "control: the transcript download started")
+  t.mock.timers.tick(2000)
+  await quiet()
+  assert.equal(replied, false, "settled after 2 s")
+  assert.equal(bg.store.sessions.get(id).export.state, "running")
+  t.mock.timers.tick(57 * 1000)
+  await quiet()
+  assert.equal(replied, false, "settled after 59 s")
+  assert.equal(bg.store.sessions.get(id).export.state, "running")
+  t.mock.timers.tick(1000)
+  assert.deepEqual(await settled(reply, "the session-end reply"), { ok: true })
+  assert.deepEqual(jobOf(bg, id), ["pending", true, 0])
+})
+
 // ---- LC-3: deleting a call stops its export; LC-6: the worker frees audio URLs without a timer of its own
 const made = (bg) => bg.log.offscreen.filter((m) => m.type === "make-url").length
 const revoked = (bg) => bg.log.offscreen.filter((m) => m.type === "revoke").length
