@@ -9,6 +9,10 @@
 //   folder, base,          pinned when the call ended: Downloads/<folder>/<base>.<ext>
 //   owner, claimedAt,      the worker instance running it (a dead worker's claim is taken over)
 //   attempts, nextAttemptAt,
+//   waiting: true          only while the job waits on Chrome: every output not complete is a
+//                          download Chrome still has in progress (or one the user canceled). That
+//                          attempt is not counted, no retry is scheduled; the download finishing
+//                          or the next sweep looks again (LC-5). The key is absent otherwise.
 //   files: { audio?, transcript? }  each { state: "starting"|"in_progress"|"complete"|"interrupted",
 //                                         downloadId, name (asked for), requestedAt, filename (written), error }
 //   log: [{ t, attempt, error }]   last errors, kept after success
@@ -142,6 +146,9 @@ export function outputsFor(s) {
 /** The user canceled this download: recorded, never retried automatically (review I-2). */
 export const isCanceled = (f) => Boolean(f && f.state === "interrupted" && f.error === "USER_CANCELED")
 
+/** Chrome still has this output's download in progress (e.g. it is asking where to save it). */
+export const isDownloading = (f) => Boolean(f && f.state === "in_progress" && f.downloadId != null)
+
 /** keep: already saved. skip: the user canceled it. check: a download is under way. find: the
  * worker died between asking for a download and recording its id, so look for it before
  * starting another. start: (again). */
@@ -149,7 +156,7 @@ export function outputAction(file) {
   if (!file) return "start"
   if (file.state === "complete") return "keep"
   if (isCanceled(file)) return "skip"
-  if (file.state === "in_progress" && file.downloadId != null) return "check"
+  if (isDownloading(file)) return "check"
   if (file.state === "starting") return "find"
   return "start"
 }
@@ -165,6 +172,8 @@ export function transcriptAudioRef(s) {
  * After an attempt: done if every output is complete. Otherwise retry what failed later, or
  * give up (failed). Outputs the user canceled are not retried; once nothing else is left to
  * retry the job is "canceled": shown as not saved with Save again, never deleted by retention.
+ * An output Chrome still has in progress is not a failure (LC-5): when some are and none
+ * failed, the job waits (pending, waiting, due at once) and the attempt is given back.
  * The transcript is written on every attempt whatever happened to the audio (its header then
  * says the audio backup was not saved), so an audio failure never holds back the transcript.
  */
@@ -172,24 +181,35 @@ export function settleExport(s, now) {
   const job = s.export
   const files = job.files || {}
   const errors = []
-  let retry = false
+  let failed = false
+  let waiting = false
   for (const k of outputsFor(s)) {
     const f = files[k]
     if (!f || f.state !== "complete") {
       errors.push(`${k}: ${(f && f.error) || (f && f.state === "in_progress" ? "still downloading" : "not saved")}`)
-      if (!isCanceled(f)) retry = true
+      if (isDownloading(f)) waiting = true
+      else if (!isCanceled(f)) failed = true
     }
   }
   delete job.owner
+  delete job.waiting
   if (!errors.length) {
     job.state = "done"
     job.doneAt = now
     s.exportDoneAt = now
     s.exportErrors = []
+  } else if (waiting && !failed) {
+    // Chrome has not finished: not an attempt. Looked at again when the download changes or
+    // at the next sweep, with no retry alarm and nothing added to the log.
+    job.state = "pending"
+    job.waiting = true
+    job.attempts = Math.max(0, (job.attempts || 0) - 1)
+    job.nextAttemptAt = 0
+    s.exportErrors = errors
   } else {
     job.log = (job.log || []).concat(errors.map((error) => ({ t: now, attempt: job.attempts, error }))).slice(-10)
     s.exportErrors = errors
-    if (!retry) {
+    if (!failed) {
       job.state = "canceled"
     } else if ((job.attempts || 0) >= MAX_ATTEMPTS) {
       job.state = "failed"
@@ -202,12 +222,13 @@ export function settleExport(s, now) {
   return s
 }
 
-/** When the earliest waiting export retry is due (ended calls already tried once), or null. */
+/** When the earliest waiting export retry is due (ended calls already tried once), or null.
+ * A job waiting on Chrome has none: the download finishing or the sweep looks again (LC-5). */
 export function nextRetryAt(sessions) {
   let at = null
   for (const s of sessions) {
     const job = s && s.endedAt && s.export
-    if (!job || job.state !== "pending" || !(job.attempts > 0) || !Number.isFinite(job.nextAttemptAt)) continue
+    if (!job || job.state !== "pending" || job.waiting || !(job.attempts > 0) || !Number.isFinite(job.nextAttemptAt)) continue
     if (at === null || job.nextAttemptAt < at) at = job.nextAttemptAt
   }
   return at

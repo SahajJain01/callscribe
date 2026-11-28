@@ -8,6 +8,7 @@
 //   await bg.sweep()                       // one full sweep, settled
 //   bg.log.badge / bg.log.downloads        // what the worker did
 //   bg.db.store.sessions                   // the rows
+//   bg.alarms                              // the fake's alarms by name (a Map)
 //
 // opts.tabs: Map tabId -> () => tab-status reply (a tab missing from it doesn't exist).
 // opts.settings: stored settings. opts.offscreen(msg, { store, db }), opts.beforeDownload(o),
@@ -126,5 +127,5 @@ export async function loadBackground(opts = {}) {
   // The startup listener is the worker's sweep(): awaiting it waits for the whole sweep.
   const sweep = () => Promise.all(listeners.startup.map((f) => f()))
   const badgeTexts = (tabId) => log.badge.filter((b) => b.tabId === tabId).map((b) => b.text)
-  return { chrome, listeners, log, db, store: db.store, downloads, send, sweep, fromTab, popup, fireAlarm, tabs, settings, badgeTexts }
+  return { chrome, listeners, log, db, store: db.store, downloads, send, sweep, fromTab, popup, fireAlarm, tabs, settings, badgeTexts, alarms }
 }

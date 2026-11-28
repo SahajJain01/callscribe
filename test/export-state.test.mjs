@@ -420,3 +420,84 @@ test("a session's start time from the tab is clamped to the last 24 hours (audio
   assert.equal(L.clampStart(now - 5 * min, now), now - 5 * min)
   assert.equal(L.clampStart("x", now), now)
 })
+
+// ---- a download Chrome keeps in progress (LC-5): waited for, not counted as a failure
+const inProgress = (downloadId) => ({ state: "in_progress", name: "CallScribe/b.x", downloadId })
+test("LC-5: an attempt that found only downloads still in progress is not counted, however often it is looked at", () => {
+  const s = ended()
+  let now = start + 11 * min
+  for (let i = 0; i < 8; i++) {
+    assert.equal(L.claimExport(s, "w", now), true, "look " + (i + 1))
+    s.export.files = { audio: inProgress(1), transcript: inProgress(2) }
+    L.settleExport(s, now)
+    assert.equal(s.export.state, "pending", "look " + (i + 1))
+    assert.equal(s.export.waiting, true, "look " + (i + 1))
+    assert.equal(s.export.attempts, 0, "look " + (i + 1))
+    assert.equal(s.todo, 1, "look " + (i + 1))
+    assert.ok(s.export.nextAttemptAt <= now, "due at once, look " + (i + 1))
+    now += 2 * min
+  }
+  assert.deepEqual(s.exportErrors, ["audio: still downloading", "transcript: still downloading"])
+  assert.deepEqual(s.export.log, [])
+  assert.equal(s.exportDoneAt, undefined)
+  s.export.files = { audio: { state: "complete", filename: "b.webm" }, transcript: { state: "complete", filename: "b.md" } }
+  assert.equal(L.claimExport(s, "w", now), true)
+  L.settleExport(s, now)
+  assert.equal(s.export.state, "done")
+  assert.equal(s.export.waiting, undefined)
+  assert.equal(s.exportDoneAt, now)
+})
+
+test("LC-5: a failed file beside one still in progress is a failed attempt, retried with the usual delay", () => {
+  const s = ended()
+  const now = start + 11 * min
+  L.claimExport(s, "w", now)
+  s.export.files = { audio: { state: "interrupted", error: "FILE_FAILED" }, transcript: inProgress(5) }
+  L.settleExport(s, now)
+  assert.equal(s.export.state, "pending")
+  assert.equal(s.export.waiting, undefined)
+  assert.equal(s.export.attempts, 1)
+  assert.equal(s.export.nextAttemptAt, now + L.RETRY_DELAYS[0])
+})
+
+test("LC-5: a canceled file beside one still in progress waits; when that one completes the job is canceled", () => {
+  const s = ended()
+  const now = start + 11 * min
+  L.claimExport(s, "w", now)
+  s.export.files = { audio: { ...canceledFile }, transcript: inProgress(5) }
+  L.settleExport(s, now)
+  assert.equal(s.export.state, "pending")
+  assert.equal(s.export.waiting, true)
+  assert.equal(L.claimExport(s, "w", now + min), true)
+  s.export.files.transcript = { state: "complete", filename: "b.md" }
+  L.settleExport(s, now + min)
+  assert.equal(s.export.state, "canceled")
+  assert.equal(s.export.waiting, undefined)
+})
+
+test("LC-5: no retry alarm is set for a waiting job, also one that had failed before", () => {
+  const s = ended({ audio: { chunks: 0, bytes: 0 } })
+  const now = start + 11 * min
+  L.claimExport(s, "w", now)
+  s.export.files = { transcript: { state: "interrupted", error: "FILE_FAILED" } }
+  L.settleExport(s, now)
+  assert.equal(L.nextRetryAt([s]), now + L.RETRY_DELAYS[0], "control: a failed attempt sets a retry")
+  const due = s.export.nextAttemptAt
+  assert.equal(L.claimExport(s, "w", due), true)
+  s.export.files = { transcript: inProgress(6) }
+  L.settleExport(s, due)
+  assert.equal(s.export.waiting, true)
+  assert.equal(s.export.attempts, 1)
+  assert.equal(L.nextRetryAt([s]), null)
+})
+
+test("an output marked in progress without a download id is not waiting: it is started again", () => {
+  const s = ended({ audio: { chunks: 0, bytes: 0 } })
+  const now = start + 11 * min
+  L.claimExport(s, "w", now)
+  s.export.files = { transcript: { state: "in_progress" } }
+  assert.equal(L.outputAction(s.export.files.transcript), "start")
+  L.settleExport(s, now)
+  assert.equal(s.export.waiting, undefined)
+  assert.equal(s.export.attempts, 1)
+})

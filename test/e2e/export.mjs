@@ -29,6 +29,9 @@
 // 13. The call tab is reloaded mid-call with audio on (lifecycle LC-1 LC-2): the first session
 //     is ended as page-closed within 5 s and exported; the reloaded page's new session keeps
 //     the tab's REC badge.
+// 14. A download Chrome keeps in progress (LC-5): on the job's last attempt it is waited for,
+//     not counted as failed; the popup says Chrome has not finished; when it completes the call
+//     is saved with that download, not a second one.
 // 16. The offscreen document answers only the service worker: a tab can neither get an audio
 //     URL from it nor free one the worker got.
 // Usage: node test/e2e/export.mjs   (CALLSCRIBE_EXT=<dir> loads the extension from elsewhere)
@@ -51,8 +54,21 @@ fs.mkdirSync(downloads)
 
 const tls = selfSignedCert(work, "app.slack.com")
 const fixture = fs.readFileSync(path.join(root, "test/e2e/slack-fixture.html"), "utf8")
-const server = https.createServer({ key: fs.readFileSync(tls.key), cert: fs.readFileSync(tls.cert) },
-  (req, res) => { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(fixture) })
+// GET /slow/<name>: a 10-byte file sent 5 bytes at a time; the rest only when finishSlow(name) is called,
+// so Chrome keeps the download in progress until then.
+const slow = new Map()
+const finishSlow = (name) => { const res = slow.get(name); if (res) res.end("67890") }
+const server = https.createServer({ key: fs.readFileSync(tls.key), cert: fs.readFileSync(tls.cert) }, (req, res) => {
+  const m = /^\/slow\/(\w+)$/.exec(req.url)
+  if (m) {
+    res.writeHead(200, { "content-type": "text/markdown", "content-length": 10 })
+    res.write("12345")
+    slow.set(m[1], res)
+    return
+  }
+  res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+  res.end(fixture)
+})
 await new Promise((r) => server.listen(0, "127.0.0.1", r))
 fs.mkdirSync(path.join(work, "profile/Default"), { recursive: true })
 fs.writeFileSync(path.join(work, "profile/Default/Preferences"), JSON.stringify({ download: { default_directory: downloads, prompt_for_download: false, directory_upgrade: true } }))
@@ -552,6 +568,37 @@ const cancelNextDownload = () => swEval(`(() => { globalThis.__cancelNext = 1; i
   check(live2 && !live2.endedAt, "control: the second session is still live 10 s later")
   const text = await badgeText()
   check(text === "REC", `the tab still shows REC for the second session 10 s later (${JSON.stringify(text)})`)
+}
+
+// ---------- 14. a download Chrome keeps in progress is waited for, not counted as failed (LC-5)
+{
+  console.log("-- a download Chrome keeps in progress")
+  const id = "slack-huddle-e2e-wait1"
+  const name = "CallScribe/waitjob_wait1.md"
+  const downloadId = await swEval(`chrome.downloads.download({ url: "https://app.slack.com/slow/wait1", filename: ${JSON.stringify(name)}, conflictAction: "uniquify", saveAs: false })`)
+  const dlState = () => swEval(`chrome.downloads.search({ id: ${JSON.stringify(downloadId)} }).then((a) => a[0] && a[0].state)`)
+  const started = await waitFor(async () => slow.has("wait1") && (await dlState()) === "in_progress", 10000, 200)
+  check(started, `control: the slow download is under way and Chrome reports it in progress (${downloadId}, ${await dlState()})`)
+  const t0 = now() - 3600 * 1000
+  check(await putRows([{ id, platform: "slack-huddle", platformName: "Slack huddle", title: "waitjob", url: "https://app.slack.com/client/T000/C000", startedAt: t0, updatedAt: t0 + 60000, endedAt: t0 + 60000, endReason: "left", tabId: 999999,
+    utterances: [{ speaker: "A", text: "waiting on Chrome", start: t0 + 1000, end: t0 + 2000 }], audio: { chunks: 0, bytes: 0 }, todo: 1,
+    export: { state: "pending", attempts: 4, nextAttemptAt: 0, folder: "CallScribe", base: "waitjob_wait1", files: { transcript: { state: "in_progress", name, downloadId } }, log: [] } }]) === true,
+  "wrote a call on its last export attempt whose transcript download is in progress")
+  await kickSweep()
+  const settledRow = await waitFor(async () => { const s = await row(id); return s && s.export && ((s.export.state === "pending" && s.export.waiting) || s.export.state === "failed") && s }, 80000)
+  const job = settledRow && settledRow.export
+  console.log("  after the sweep:", JSON.stringify(job && { state: job.state, waiting: job.waiting, attempts: job.attempts }), JSON.stringify(settledRow && settledRow.exportErrors))
+  check(job && job.state === "pending" && job.waiting === true && job.attempts === 4 && settledRow.todo === 1,
+    `the job waits on Chrome: pending, waiting, the attempt not counted, still sweep work (${JSON.stringify(job && { state: job.state, waiting: job.waiting, attempts: job.attempts, todo: settledRow.todo })})`)
+  const entry = await popupEntry(id)
+  check(entry && /Chrome has not finished the download/.test(entry.text) && !entry.buttons.some((b) => b.startsWith("export:")),
+    `the popup says Chrome has not finished, with no Save button (${JSON.stringify(entry)})`)
+  finishSlow("wait1")
+  const done = await waitFor(async () => { const s = await row(id); return s && s.export && s.export.state === "done" && s }, 20000)
+  await sleep(2000)
+  const t = done && done.export.files.transcript
+  check(t && t.downloadId === downloadId && filesFor("waitjob").length === 1,
+    `when the download completes the call is saved with it, not a second copy (${JSON.stringify(t)}, ${JSON.stringify(filesFor("waitjob"))})`)
 }
 
 // ---------- 16. the offscreen document answers only the service worker (security)

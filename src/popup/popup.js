@@ -37,7 +37,9 @@ function status(s) {
   switch (s.exportState) {
     case "done": return { text: `<div class="muted">Saved to Downloads · kept here until ${day(s.deleteAt)}</div>` }
     case "pending":
-    case "running": return { text: `<div class="muted">Saving to Downloads…${s.exportErrors && s.exportErrors.length ? " (retrying: " + esc(s.exportErrors.join("; ")) + ")" : ""}</div>` }
+    case "running":
+      if (s.exportWaiting) return { text: `<div class="muted">Saving to Downloads… Chrome has not finished the download. If Chrome is asking where to save it, answer that.</div>` }
+      return { text: `<div class="muted">Saving to Downloads…${s.exportErrors && s.exportErrors.length ? " (retrying: " + esc(s.exportErrors.join("; ")) + ")" : ""}</div>` }
     case "failed": return { text: `<div class="warn">Not saved: ${esc((s.exportErrors || []).join("; "))}</div>`, retry: "Save again" }
     case "canceled": return { text: `<div class="warn">Not saved: the download was canceled (${esc((s.exportErrors || []).join("; "))})</div>`, retry: "Save again" }
     case "unsaved": return { text: `<div class="warn">Not saved to Downloads yet</div>`, retry: "Save to Downloads" }

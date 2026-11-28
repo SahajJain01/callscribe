@@ -79,6 +79,10 @@ can't tell (for example, it can't find the mute button), your mic is not recorde
   canceled) stays until you delete it. A canceled download isn't retried; use **Save again**.
 - A failed download is retried a few times (after 15 s, 1, 5 and 15 minutes; Chrome may hold
   the first one back to about 30 s), then the call shows **Not saved**.
+- If Chrome's **Ask where to save each file before downloading** is on, Chrome asks for every
+  file CallScribe saves. Until you answer, the call shows **Saving to Downloads…**; nothing is
+  retried or counted as failed meanwhile. Closing the dialog without saving counts as a
+  canceled download.
 - Incognito windows: Chrome keeps CallScribe off there unless you allow it
   (`chrome://extensions` → Details → Allow in Incognito). If you do, a call in an incognito
   window is stored and saved like any other: in the same browser storage and the same

@@ -20,6 +20,7 @@ const INSTANCE = `${Date.now().toString(36)}-${Math.random().toString(36).slice(
 const PROBE_MS = 3000 // a tab that doesn't answer tab-status in this time counts as not answering
 const TAB_CLOSE_WAIT_MS = 7000 // let the tab's own session-end land first
 const DOWNLOAD_WAIT_MS = 60 * 1000
+const CHECK_WAIT_MS = 2000 // a second look at a download already under way: a sweep must not sit a minute on each (LC-5)
 const TOMBSTONE_KEEP_MS = 7 * 24 * 60 * 60 * 1000
 const ORIGIN = chrome.runtime.getURL("")
 const SESSION_ID = /^[\w-]{1,120}$/
@@ -135,8 +136,8 @@ async function ensureOutput(s, kind) {
     const item = await findDownload(f)
     f = item ? await saveFile(s.id, kind, { ...f, state: "in_progress", downloadId: item.id }) : undefined
   }
-  if (f && f.state === "in_progress" && f.downloadId != null) {
-    const out = await waitDownload(f.downloadId)
+  if (L.isDownloading(f)) {
+    const out = await waitDownload(f.downloadId, CHECK_WAIT_MS)
     if (out.state !== "missing") return saveFile(s.id, kind, { ...f, ...out })
   }
   // Start (again). The name is pinned on the job, so a retry writes the same file name.
@@ -362,6 +363,7 @@ function summary(s) {
     id: s.id, platformName: s.platformName, title: s.title, startedAt: s.startedAt, endedAt: s.endedAt,
     lines: (s.utterances || []).length, audioBytes: s.audio ? s.audio.bytes : 0,
     exportState: job.state || (s.legacy === "unsaved" ? "unsaved" : s.exported ? "legacy" : undefined), exportDoneAt: s.exportDoneAt, exportErrors: s.exportErrors,
+    exportWaiting: Boolean(job.waiting),
     deleteAt: s.exportDoneAt ? s.exportDoneAt + L.RETENTION_MS : undefined,
   }
 }
