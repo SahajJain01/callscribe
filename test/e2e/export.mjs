@@ -32,6 +32,8 @@
 // 14. A download Chrome keeps in progress (LC-5): on the job's last attempt it is waited for,
 //     not counted as failed; the popup says Chrome has not finished; when it completes the call
 //     is saved with that download, not a second one.
+// 15. Deleting a call cancels a download of it that Chrome has not finished (LC-3), and the job
+//     starts nothing more.
 // 16. The offscreen document answers only the service worker: a tab can neither get an audio
 //     URL from it nor free one the worker got.
 // Usage: node test/e2e/export.mjs   (CALLSCRIBE_EXT=<dir> loads the extension from elsewhere)
@@ -599,6 +601,29 @@ const cancelNextDownload = () => swEval(`(() => { globalThis.__cancelNext = 1; i
   const t = done && done.export.files.transcript
   check(t && t.downloadId === downloadId && filesFor("waitjob").length === 1,
     `when the download completes the call is saved with it, not a second copy (${JSON.stringify(t)}, ${JSON.stringify(filesFor("waitjob"))})`)
+}
+
+// ---------- 15. delete cancels a download in progress (LC-3)
+{
+  console.log("-- delete cancels a download in progress")
+  const id = "slack-huddle-e2e-delx1"
+  const name = "CallScribe/deljob_delx1.md"
+  const downloadId = await swEval(`chrome.downloads.download({ url: "https://app.slack.com/slow/delx1", filename: ${JSON.stringify(name)}, conflictAction: "uniquify", saveAs: false })`)
+  const dl = () => swEval(`chrome.downloads.search({ id: ${JSON.stringify(downloadId)} }).then((a) => a[0] && { state: a[0].state, error: a[0].error })`)
+  const started = await waitFor(async () => slow.has("delx1") && (await dl())?.state === "in_progress", 10000, 200)
+  check(started, `control: the slow download is under way and Chrome reports it in progress (${downloadId}, ${JSON.stringify(await dl())})`)
+  const t0 = now() - 3600 * 1000
+  check(await putRows([{ id, platform: "slack-huddle", platformName: "Slack huddle", title: "deljob", url: "https://app.slack.com/client/T000/C000", startedAt: t0, updatedAt: t0 + 60000, endedAt: t0 + 60000, endReason: "left", tabId: 999999,
+    utterances: [{ speaker: "A", text: "deleted while saving", start: t0 + 1000, end: t0 + 2000 }], audio: { chunks: 0, bytes: 0 }, todo: 1,
+    export: { state: "pending", waiting: true, attempts: 0, nextAttemptAt: now() + 3600 * 1000, folder: "CallScribe", base: "deljob_delx1", files: { transcript: { state: "in_progress", name, downloadId } }, log: [] } }]) === true,
+  "wrote an ended call whose transcript download is in progress")
+  const reply = await popupAsk({ type: "delete", id })
+  const stopped = await waitFor(async () => { const d = await dl(); return d && d.state === "interrupted" && d.error === "USER_CANCELED" }, 5000, 100)
+  check(reply && reply.ok && stopped, `within 5 s of the popup's Delete the download is canceled (${JSON.stringify(reply)}, ${JSON.stringify(await dl())})`)
+  finishSlow("delx1")
+  await sleep(2500)
+  const gone = await row(id)
+  check(filesFor("deljob").length === 0 && gone === null, `no file of the deleted call lands and its row is gone (${JSON.stringify(filesFor("deljob"))}, ${JSON.stringify(gone && gone.id)})`)
 }
 
 // ---------- 16. the offscreen document answers only the service worker (security)

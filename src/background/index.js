@@ -119,11 +119,25 @@ async function findDownload(file) {
 }
 
 // ---- the export job
+/** The job may not write on: the row is gone (deleted, the popup's Delete) or another worker instance claimed it. */
+class ExportStopped extends Error {
+  constructor(deleted) {
+    super(deleted ? "the call was deleted" : "the export is no longer this worker's")
+    this.deleted = deleted
+  }
+}
+// Session id -> the download id its running job waits on (set once Chrome returned the id), so
+// Delete can cancel a download the row may not record yet (LC-3).
+const exporting = new Map()
+
 async function saveFile(id, kind, rec) {
-  await db.updateSession(id, (cur) => {
+  let mine = false
+  const row = await db.updateSession(id, (cur) => {
     if (!cur.export || cur.export.owner !== INSTANCE) return false
+    mine = true
     cur.export.files = { ...(cur.export.files || {}), [kind]: rec }
   })
+  if (!mine) throw new ExportStopped(!row)
   return rec
 }
 
@@ -150,20 +164,35 @@ async function ensureOutput(s, kind) {
     return saveFile(s.id, kind, { state: "interrupted", error: String((e && e.message) || e) })
   }
   const name = `${job.folder}/${job.base}.${src.ext}`
-  // requestedAt: on resume, only a download that started after this may be adopted (review I-3).
-  await saveFile(s.id, kind, { state: "starting", name, requestedAt: Date.now() })
   let downloadId
+  let out // the download's outcome, once seen
+  let canceled = false
   try {
-    downloadId = await chrome.downloads.download({ url: src.url, filename: name, conflictAction: "uniquify", saveAs: false })
+    // requestedAt: on resume, only a download that started after this may be adopted (review I-3).
+    await saveFile(s.id, kind, { state: "starting", name, requestedAt: Date.now() })
+    try {
+      downloadId = await chrome.downloads.download({ url: src.url, filename: name, conflictAction: "uniquify", saveAs: false })
+    } catch (e) {
+      return await saveFile(s.id, kind, { state: "interrupted", name, error: String((e && e.message) || e) })
+    }
+    exporting.set(s.id, downloadId)
+    await saveFile(s.id, kind, { state: "in_progress", name, downloadId })
+    out = await waitDownload(downloadId)
+    return await saveFile(s.id, kind, { state: out.state === "missing" ? "interrupted" : out.state, name, downloadId, ...(out.filename ? { filename: out.filename } : {}), ...(out.error ? { error: out.error } : {}) })
   } catch (e) {
-    src.revoke()
-    return saveFile(s.id, kind, { state: "interrupted", name, error: String((e && e.message) || e) })
+    // The call was deleted while its download was under way: stop it (LC-3).
+    if (e instanceof ExportStopped && e.deleted && downloadId != null && !out) {
+      canceled = true
+      await chrome.downloads.cancel(downloadId).catch(() => {})
+    }
+    throw e
+  } finally {
+    if (downloadId != null) exporting.delete(s.id)
+    // Free the URL now unless Chrome may still be reading it; then the offscreen document's own
+    // 15-minute timer frees it (LC-6: a worker timer would not survive the worker's suspension).
+    const reading = downloadId != null && !canceled && (!out || out.state === "in_progress")
+    if (!reading) src.revoke()
   }
-  await saveFile(s.id, kind, { state: "in_progress", name, downloadId })
-  const out = await waitDownload(downloadId)
-  if (out.state !== "in_progress") src.revoke()
-  else setTimeout(src.revoke, 10 * 60 * 1000)
-  return saveFile(s.id, kind, { state: out.state === "missing" ? "interrupted" : out.state, name, downloadId, ...(out.filename ? { filename: out.filename } : {}), ...(out.error ? { error: out.error } : {}) })
 }
 
 // One run per session at a time (two finalizers, a sweep and a download event share it);
@@ -180,7 +209,7 @@ const runExport = L.singleFlight(async (id) => {
       s = { ...s, export: { ...s.export, files: { ...s.export.files, [kind]: rec } } }
     }
   } catch (e) {
-    console.warn("[CallScribe] export failed", id, e)
+    if (!(e instanceof ExportStopped)) console.warn("[CallScribe] export failed", id, e)
   }
   await db.updateSession(id, (cur) => {
     if (!cur.export || cur.export.owner !== INSTANCE) return false
@@ -286,6 +315,10 @@ async function handle(msg, sender) {
       case "delete": {
         const s = await db.getSession(msg.id)
         await serial(msg.id, () => db.deleteSession(msg.id))
+        // Stop this call's downloads Chrome has not finished; files already saved stay (LC-3).
+        const ids = new Set(Object.values((s && s.export && s.export.files) || {}).filter(L.isDownloading).map((f) => f.downloadId))
+        if (exporting.has(msg.id)) ids.add(exporting.get(msg.id))
+        for (const d of ids) await chrome.downloads.cancel(d).catch(() => {})
         if (s && !s.endedAt) await clearBadgeIfIdle(s.tabId, msg.id)
         return { ok: true }
       }

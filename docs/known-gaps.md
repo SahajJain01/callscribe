@@ -54,6 +54,7 @@ These were found or deferred during the November 2026 audit and fixes (0.3.0). N
 - **Same short word from two people right as the feed dies.** Suppose Meet's caption feed has just stopped and an unidentified speaker says the same short word as a named person a moment later, e.g. "Yes". The word is exported once.
 - **"Save again" after a cancelled audio download** also saves the transcript a second time, as `… (1).md`.
 - **Transcript header after a late audio save.** If the audio is saved after the transcript was written (a retry that succeeds, **Save again**, or a Save dialog answered more than a minute after the call ended), the transcript already in Downloads still says "Audio backup: not saved". The popup's Transcript button writes one that names the audio file.
+- **Deleting a call while it is being saved.** Its downloads that Chrome has not finished are canceled and nothing more is started. A file Chrome finished a moment before the delete stays in Downloads, and a download started with the popup's Transcript or Audio button is not canceled.
 - **Session limit.** At most 6 new sessions per tab per 10 minutes. A 7th rejoin within 10 minutes isn't recorded, and nothing tells the user.
 - **Captions picked up up to 1 s late.**
   - Until the page's caption box exists, on-page captions are picked up by a 1 s poll.

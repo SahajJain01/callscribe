@@ -89,3 +89,111 @@ test("LC-5: the popup's list says a job is waiting on Chrome", async (t) => {
   assert.equal(listed.exportWaiting, true)
   assert.deepEqual(listed.exportErrors, ["transcript: still downloading"])
 })
+
+// ---- LC-3: deleting a call stops its export; LC-6: the worker frees audio URLs without a timer of its own
+const made = (bg) => bg.log.offscreen.filter((m) => m.type === "make-url").length
+const revoked = (bg) => bg.log.offscreen.filter((m) => m.type === "revoke").length
+const del = (bg, id) => bg.send({ type: "delete", id }, bg.popup)
+const filesOf = (bg, id) => bg.store.sessions.get(id).export.files
+// A call with one audio chunk whose end is sent but not awaited: { bg, held, id, reply }.
+async function endingCall(t, opts, id) {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { bg, held } = await holding(opts)
+  assert.deepEqual(await bg.send(startMsg(id), bg.fromTab(5)), { ok: true })
+  assert.deepEqual(await bg.send(chunk(id), bg.fromTab(5)), { ok: true })
+  const reply = bg.send(endMsg(id), bg.fromTab(5))
+  await quiet()
+  return { bg, held, reply }
+}
+
+test("LC-3: deleting a call while its audio downloads cancels that download and starts no other", async (t) => {
+  const id = "google-meet-del-c3333"
+  const { bg, held, reply } = await endingCall(t, {}, id)
+  assert.deepEqual(exts(bg), ["webm"], "control: the audio download started")
+  assert.equal(bg.store.sessions.get(id).export.state, "running", "control: the job is running")
+  assert.deepEqual(await del(bg, id), { ok: true })
+  await quiet()
+  held[0]("complete")
+  await quiet()
+  assert.deepEqual(exts(bg), ["webm"], "no transcript download after the delete")
+  assert.deepEqual(bg.log.canceled, [1])
+  assert.equal(bg.downloads.get(1).state, "interrupted")
+  assert.equal(revoked(bg), made(bg), "every audio URL made is freed")
+  assert.equal(bg.store.sessions.has(id), false)
+  assert.deepEqual(await settled(reply, "the session-end reply"), { ok: true })
+})
+
+test("LC-3: a call deleted between asking Chrome for a download and getting its id: that download is canceled", async (t) => {
+  let release
+  const gate = new Promise((r) => { release = r })
+  const id = "google-meet-del-d4444"
+  const { bg, reply } = await endingCall(t, { beforeDownload: () => gate }, id)
+  assert.equal(filesOf(bg, id).audio.state, "starting", "control: Chrome has not returned the id yet")
+  assert.deepEqual(await del(bg, id), { ok: true })
+  release()
+  await quiet()
+  assert.deepEqual(exts(bg), ["webm"])
+  assert.deepEqual(bg.log.canceled, [1])
+  assert.equal(revoked(bg), 1)
+  assert.deepEqual(await settled(reply, "the session-end reply"), { ok: true })
+})
+
+test("LC-3: a call deleted between its two files: the saved audio stays, the transcript just asked for is canceled", async (t) => {
+  let release
+  const gate = new Promise((r) => { release = r })
+  const id = "google-meet-del-e5555"
+  const { bg, reply } = await endingCall(t, {
+    beforeDownload: (o) => (o.filename.endsWith(".md") ? gate : undefined),
+    finishDownload: (item, done) => { if (item.filename.endsWith(".webm")) setImmediate(() => done("complete")) },
+  }, id)
+  const f = filesOf(bg, id)
+  assert.deepEqual([f.audio.state, f.transcript.state], ["complete", "starting"], "control: audio saved, transcript asked for")
+  assert.deepEqual(await del(bg, id), { ok: true })
+  release()
+  await quiet()
+  assert.deepEqual(exts(bg), ["webm", "md"])
+  assert.deepEqual(bg.log.canceled, [2])
+  assert.equal(bg.downloads.get(1).state, "complete")
+  assert.deepEqual(await settled(reply, "the session-end reply"), { ok: true })
+})
+
+test("LC-3: deleting a call cancels a download an earlier attempt left in progress, and leaves finished files alone", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { bg } = await holding()
+  const id = "google-meet-del-f6666"
+  assert.deepEqual(await bg.send(startMsg(id), bg.fromTab(5)), { ok: true })
+  Object.assign(bg.store.sessions.get(id), {
+    endedAt: Date.now(), todo: 1, audio: { chunks: 1, bytes: 4 },
+    export: { state: "pending", waiting: true, attempts: 0, nextAttemptAt: 0, folder: "CallScribe", base: "b", files: { audio: { state: "complete", downloadId: 41, filename: "b.webm" }, transcript: { state: "in_progress", downloadId: 42, name: "CallScribe/b.md" } }, log: [] },
+  })
+  assert.deepEqual(await del(bg, id), { ok: true })
+  assert.deepEqual(bg.log.canceled, [42])
+})
+
+test("deleting a call that is not being exported cancels nothing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { bg } = await holding()
+  const id = "google-meet-del-g7777"
+  assert.deepEqual(await bg.send(startMsg(id), bg.fromTab(5)), { ok: true })
+  assert.deepEqual(await del(bg, id), { ok: true })
+  assert.deepEqual(bg.log.canceled, [])
+})
+
+test("LC-6: the worker sets no timer of its own to free an audio URL: a finished download frees it at once, one in progress is left to the offscreen document", async (t) => {
+  const id = "google-meet-url-h8888"
+  const { bg, held, reply } = await endingCall(t, {}, id)
+  t.mock.timers.tick(60 * 1000)
+  await quiet()
+  t.mock.timers.tick(60 * 1000)
+  assert.deepEqual(await settled(reply, "the session-end reply"), { ok: true })
+  await quiet()
+  assert.deepEqual(exts(bg), ["webm", "md"])
+  assert.equal(revoked(bg), 0, "an audio download still in progress keeps its URL")
+  t.mock.timers.tick(20 * MIN)
+  await quiet()
+  assert.equal(revoked(bg), 0, "the worker frees no URL on a timer")
+  held[0]("complete")
+  held[1]("complete")
+  await quiet()
+  assert.equal(bg.store.sessions.get(id).export.state, "done")
+})

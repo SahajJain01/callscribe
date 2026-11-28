@@ -6,7 +6,7 @@
 //   const bg = await loadBackground({ tabs, settings })
 //   await bg.send(msg, bg.fromTab(5))     // a content script message; resolves to the reply
 //   await bg.sweep()                       // one full sweep, settled
-//   bg.log.badge / bg.log.downloads        // what the worker did
+//   bg.log.badge / bg.log.downloads / bg.log.canceled   // what the worker did
 //   bg.db.store.sessions                   // the rows
 //   bg.alarms                              // the fake's alarms by name (a Map)
 //
@@ -55,7 +55,7 @@ export async function loadBackground(opts = {}) {
     addListener: (f) => listeners[k].push(f),
     removeListener: (f) => { const i = listeners[k].indexOf(f); if (i >= 0) listeners[k].splice(i, 1) },
   })
-  const log = { badge: [], downloads: [], offscreen: [] }
+  const log = { badge: [], downloads: [], offscreen: [], canceled: [] }
   const downloads = new Map()
   let nextDl = 1
   const alarms = new Map()
@@ -89,6 +89,7 @@ export async function loadBackground(opts = {}) {
         log.downloads.push({ id, filename: o.filename, url: o.url, at: Date.now() })
         const fin = opts.finishDownload || ((it, done) => setTimeout(() => done("complete"), 5))
         fin(item, (state, error) => {
+          if (item.state !== "in_progress") return // canceled meanwhile: Chrome reports nothing more
           item.state = state
           if (error) item.error = error
           for (const f of [...listeners.dlChanged]) f({ id, state: { current: state } })
@@ -98,6 +99,16 @@ export async function loadBackground(opts = {}) {
       async search(q) {
         if (q.id != null) return downloads.has(q.id) ? [structuredClone(downloads.get(q.id))] : []
         return [...downloads.values()].filter((d) => (q.query || []).every((t) => d.filename.includes(t))).map((d) => structuredClone(d))
+      },
+      // Chrome's cancel: an in-progress download becomes interrupted (USER_CANCELED) and says so;
+      // a finished one is left as it is.
+      async cancel(id) {
+        log.canceled.push(id)
+        const item = downloads.get(id)
+        if (!item || item.state !== "in_progress") return
+        item.state = "interrupted"
+        item.error = "USER_CANCELED"
+        for (const f of [...listeners.dlChanged]) f({ id, state: { current: "interrupted" }, error: { current: "USER_CANCELED" } })
       },
       onChanged: ev("dlChanged"),
     },

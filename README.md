@@ -63,7 +63,8 @@ Slack huddles must be in the **Slack web client** (app.slack.com), not the deskt
   Delete buttons and shows whether its files were saved. A call that wasn't saved (a failed or
   canceled download, or auto-save off) says **Not saved** and has a **Save again** (or **Save
   to Downloads**) button. Deleting a call that is still going stops recording it in its tab
-  until you leave that call.
+  until you leave that call. Deleting a call also cancels any of its downloads Chrome has not
+  finished; files already in Downloads stay.
 
 Settings (popup → Settings): auto-enable captions, show recording overlay, record audio, include my
 microphone, auto-save files when a call ends, caption language (Meet). With auto-save off, use the popup buttons.
