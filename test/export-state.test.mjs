@@ -248,6 +248,14 @@ test("stale: a live tab keeps the call; a missing tab ends it now; an unanswerin
   assert.equal(L.isStale(ended(), { alive: false, tabExists: false, now }), false)
 })
 
+test("a live session holds its tab's badge while it saved within the stale window", () => {
+  const now = start + 20 * min
+  assert.equal(L.savedLately(live({ updatedAt: now - L.STALE_MS }), now), true)
+  assert.equal(L.savedLately(live({ updatedAt: now - L.STALE_MS - 1 }), now), false)
+  assert.equal(L.savedLately(live({ updatedAt: undefined, startedAt: now - 1000 }), now), true)
+  assert.equal(L.savedLately(ended({ updatedAt: now }), now), false)
+})
+
 test("a probe that never answers resolves to its fallback after the timeout (M4)", async () => {
   const t0 = Date.now()
   const v = await L.withTimeout(new Promise(() => {}), 50, "fallback")

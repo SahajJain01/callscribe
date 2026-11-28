@@ -48,7 +48,6 @@ None of these matters on Meet or Slack as they are today. A hostile page on thos
 | RT-5 | When the CC fallback cannot find "Turn on captions" inside Meet's captions tray (non-English UI, slow tray), it opens and closes the tray every 5 s for as long as the feed is down. | `src/content/adapters/google-meet.js` `enableCaptions` | Traced. |
 | RT-6 | The caption-language menu keeps keyboard focus when closed without a change; arrow keys then switch the caption language. | `src/content/overlay.js` | Traced. |
 | RT-7 | The overlay cannot be used from the keyboard or by a screen reader (no roles, tabindex or key handling). | `src/content/overlay.js` | Traced. |
-| 0.3.5 | REC stays on for 2 to 4 minutes after leaving a call when an earlier session of the same tab was never ended. | `src/background/index.js` `clearBadgeIfIdle` | By design (also in known-gaps); could clear when the other session is older than the stale limit. |
 
 ## Docs, tests and packaging
 

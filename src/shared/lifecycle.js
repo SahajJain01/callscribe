@@ -253,6 +253,11 @@ export function isStale(s, { alive, tabExists, now }) {
   return now - (s.updatedAt || s.startedAt) > STALE_MS
 }
 
+/** Live and saved within the stale window: such a session still holds its tab's REC badge. */
+export function savedLately(s, now) {
+  return !s.endedAt && now - (s.updatedAt || s.startedAt) <= STALE_MS
+}
+
 /** p, or fallback if it rejects or takes longer than ms. */
 export function withTimeout(p, ms, fallback) {
   let timer

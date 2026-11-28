@@ -74,6 +74,50 @@ test("the last session of a tab ending clears the badge", async () => {
   for (const tab of [5, 6, 7]) assert.equal(lastBadge(bg, tab), "", `tab ${tab}: ${JSON.stringify(bg.badgeTexts(tab))}`)
 })
 
+// Item 28: another session of the tab holds REC only while it saved within the last
+// 2 minutes, and a transcript save the worker takes shows REC again.
+test("leaving a call clears REC when the tab's earlier, never-ended session has not saved for over 2 minutes", async () => {
+  const { bg, A, B } = await twoInOneTab(5)
+  bg.store.sessions.get(A).updatedAt = Date.now() - 3 * MIN
+  assert.deepEqual(await bg.send({ type: "session-end", id: B, reason: "left", at: Date.now() }, bg.fromTab(5)), { ok: true })
+  assert.ok(!bg.store.sessions.get(A).endedAt, "control: A is still not ended")
+  assert.equal(lastBadge(bg, 5), "", JSON.stringify(bg.badgeTexts(5)))
+})
+
+test("an earlier session that saved within the last 2 minutes still holds REC when another one of the tab ends", async () => {
+  const { bg, A, B } = await twoInOneTab(5)
+  bg.store.sessions.get(A).updatedAt = Date.now() - 1 * MIN
+  assert.deepEqual(await bg.send({ type: "session-end", id: B, reason: "left", at: Date.now() }, bg.fromTab(5)), { ok: true })
+  assert.ok(!bg.store.sessions.get(A).endedAt, "control: A is still not ended")
+  assert.equal(lastBadge(bg, 5), "REC", JSON.stringify(bg.badgeTexts(5)))
+})
+
+test("a transcript save the worker takes shows REC again; one it refuses does not", async () => {
+  const bg = await loadBackground({ tabs: new Map([[5, () => ({ session: null })]]) })
+  const id = "google-meet-rec-r5555"
+  assert.deepEqual(await bg.send(startMsg(id), bg.fromTab(5)), { ok: true })
+  await bg.chrome.action.setBadgeText({ text: "", tabId: 5 })
+  const update = (rev) => ({ type: "session-update", id, rev, title: "Standup", utterances: [], captionsOn: true })
+  assert.deepEqual(await bg.send(update(1), bg.fromTab(5)), { ok: true })
+  assert.equal(lastBadge(bg, 5), "REC", JSON.stringify(bg.badgeTexts(5)))
+  const n = bg.log.badge.length
+  assert.equal((await bg.send(update(2), bg.fromTab(6))).fatal, true, "control: another tab's update is refused")
+  assert.deepEqual(await bg.send({ type: "delete", id }, bg.popup), { ok: true })
+  assert.equal((await bg.send(update(3), bg.fromTab(5))).fatal, true, "control: an update of a deleted call is refused")
+  assert.deepEqual(bg.log.badge.slice(n).map((b) => b.text), [""], JSON.stringify(bg.log.badge.slice(n)))
+})
+
+test("after a long sleep the live session of a tab can lose REC when a leftover one is swept, and has it back at its next save", async () => {
+  const { bg, A, B } = await twoInOneTab(5)
+  bg.store.sessions.get(A).updatedAt = Date.now() - 12 * MIN
+  bg.store.sessions.get(B).updatedAt = Date.now() - 10 * MIN
+  await bg.sweep()
+  assert.equal(bg.store.sessions.get(A).endReason, "stale", "control: A was ended by the sweep")
+  assert.ok(!bg.store.sessions.get(B).endedAt, "control: B is still live")
+  assert.deepEqual(await bg.send({ type: "session-update", id: B, rev: 1, title: "Standup", utterances: [], captionsOn: true }, bg.fromTab(5)), { ok: true })
+  assert.equal(lastBadge(bg, 5), "REC", JSON.stringify(bg.badgeTexts(5)))
+})
+
 // LC-4: a recorder started after the call did (audio turned on mid-call) makes a file that
 // starts that late; the worker keeps when, once, and the transcript header says so.
 test("the worker stores the recorder's start once, within the session", async () => {

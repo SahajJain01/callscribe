@@ -283,12 +283,18 @@ function badge(text, tabId) {
 
 // The badge is per tab, but a tab can hold more than one session: after a reload (or another
 // meeting opened in it) the new session records while the old one is still being ended.
-// Clear it only when no other session of that tab is live (lifecycle LC-1). A failed read
-// clears it, as before, and never holds up the export that follows.
+// Another session of the tab holds the badge only while it is live and saved within the last
+// 2 minutes (STALE_MS, LC-1, item 28): a leftover whose goodbye was lost stops holding it once
+// it falls silent, instead of keeping REC on until the sweep ends it. The read and the clear
+// are one step, with no wait between them, so a session started meanwhile keeps its REC.
+// The other way round, a badge lost for any reason (a live call that had not saved for a
+// while when a leftover was ended) is set again by the call's next accepted save
+// (session-update). A failed read clears it, as before, and never holds up the export.
 async function clearBadgeIfIdle(tabId, endedId) {
   if (!tabId) return
-  const live = (await db.todoSessions().catch(() => [])).some((o) => o.tabId === tabId && !o.endedAt && o.id !== endedId)
-  if (!live) badge(null, tabId)
+  const now = Date.now()
+  const held = (await db.todoSessions().catch(() => [])).some((o) => o.tabId === tabId && o.id !== endedId && L.savedLately(o, now))
+  if (!held) badge(null, tabId)
 }
 
 // closed: the session is over for this tab; the tab stops sending for it (final review M-A).
@@ -352,8 +358,10 @@ async function handle(msg, sender) {
       badge("REC", tabId)
       return { ok: true }
     }
-    case "session-update":
-      return ownWrite(msg.id, sender, (s) => {
+    case "session-update": {
+      let live = false
+      const verdict = await ownWrite(msg.id, sender, (s) => {
+        live = !s.endedAt
         if (Number.isInteger(msg.rev) && Number.isInteger(s.rev) && msg.rev <= s.rev) return false // an older snapshot, retried late
         s.utterances = Array.isArray(msg.utterances) ? msg.utterances : s.utterances
         if (msg.title) s.title = String(msg.title).slice(0, 300)
@@ -361,6 +369,11 @@ async function handle(msg, sender) {
         if (Number.isInteger(msg.rev)) s.rev = msg.rev
         s.updatedAt = Date.now()
       })
+      // An accepted save shows REC again, in case it was lost (item 28); a refused one does not,
+      // nor one that lands after its call ended (a late retry must not light a finished call).
+      if (verdict.ok && live) badge("REC", tabId)
+      return verdict
+    }
     case "audio-chunk": {
       if (typeof msg.b64 !== "string" || msg.b64.length > (L.MAX_CHUNK_BYTES * 4) / 3 + 8) return { error: "bad chunk size", fatal: true }
       if (!Number.isInteger(msg.seq) || msg.seq < 0) return { error: "bad seq", fatal: true }
