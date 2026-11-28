@@ -14,6 +14,12 @@ What the 2026-11-22 audit and the fixes that followed (released as 0.3.5) left o
 | RT-4 | The speaker tap keeps every Web Audio source the page ever connected. At about 5,000 nodes the tap is dropped and the call's audio stops being recorded, with no warning. Important if Meet creates source nodes continuously, harmless if it does not. | `src/page/audio-hook.js` (`addEdge`, the 5,000-node cap) | Mechanism reproduced; Meet's real node count over a long call not measured. |
 | Model | In 24 of 3,000 modelled orderings of Meet's own "captions on" and "captions off" requests, the feed is believed live on a subscription the server has ended: no captions and no CC fallback. Present in 0.3.4 too. | `src/content/adapters/google-meet.js` (Meet's own on-request sets the feed live before any reply) | Seen only in the reviewer's model of the server. A "the latest reply decides" rule closed all 24 in the model but breaks five tests that encode today's send-order rules: needs its own design. |
 
+## Transcript
+
+| Id | What happens | Where | Status |
+|---|---|---|---|
+| Roadmap item 77 | When Meet's captions (CC) come on mid-call, by the user or by the CC fallback, the sentence the caption feed had just finished is exported twice: as its feed line and again at the start of the first on-page caption row. The timed feed lines that row covers are dropped too, so that stretch is one paragraph with one timestamp. No speech is lost. | `src/shared/merge.js` `mergeSources` (a page row is compared only with feed lines that ended within `NEAR_MS`, 3 s, of when it was first read) | Reproduced: seen on the live call of 2026-11-28 and in a unit test (in the roadmap). Same on 447ee6c. Planned for P7. |
+
 ## Recording, export and storage
 
 | Id | What happens | Where | Status |
