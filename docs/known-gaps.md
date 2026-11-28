@@ -70,9 +70,5 @@ These were found or deferred during the November 2026 audit and fixes (0.3.0). N
 
 ## Test debt
 
-- Not browser-tested:
-  - the offscreen document's sender check;
-  - a frozen tab's liveness probe timing out;
-  - adopting a download that Chrome renamed with "(1)";
-  - an audio context suspended by autoplay rules.
+- Not browser-tested: an audio context suspended by autoplay rules.
 - Minor diagnostics: Meet's data-channel `send` wrapper logs outgoing frames before they are actually sent, and a FileReader error drops a chunk without logging.

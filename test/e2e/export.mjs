@@ -12,6 +12,7 @@
 //  5. An export job left "running" by a worker that died is resumed; a download it had already
 //     started is adopted, not saved twice.
 // 5b. ...but a manual mid-call export of the same file name, made before, is never adopted.
+// 5c. ...and a started download Chrome renamed with " (1)" (the name was taken) is adopted too.
 //  6. Deleting a live call stops it taking chunks; chunks for unknown ids are refused and
 //     orphan chunk rows are collected; content scripts can't use library calls or another
 //     tab's session.
@@ -24,9 +25,12 @@
 // 12. A call the worker finalised as stale (the tab was frozen past the probe) while the tab
 //     is still in it: once the tab wakes, the rest of the call is recorded into a new session
 //     and exported too; the first export is untouched and the new one holds only the rest.
+//     The frozen tab leaves the liveness probe unanswered, and the sweep waits its 3 s for it.
 // 13. The call tab is reloaded mid-call with audio on (lifecycle LC-1 LC-2): the first session
 //     is ended as page-closed within 5 s and exported; the reloaded page's new session keeps
 //     the tab's REC badge.
+// 16. The offscreen document answers only the service worker: a tab can neither get an audio
+//     URL from it nor free one the worker got.
 // Usage: node test/e2e/export.mjs   (CALLSCRIBE_EXT=<dir> loads the extension from elsewhere)
 import { spawn } from "node:child_process"
 import fs from "node:fs"
@@ -88,6 +92,9 @@ async function swSession() {
 }
 const sw = await swSession()
 const swEval = async (expression) => (await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sw.sid)).result?.result?.value
+// The install handler writes the default settings: wait for them, so this write doesn't race it.
+const defaults = await waitFor(() => swEval(`chrome.storage.local.get("settings").then((r) => Boolean(r.settings && "recordAudio" in r.settings))`), 10000, 100)
+check(defaults, "control: the worker stored its default settings")
 await swEval(`chrome.storage.local.get("settings").then((r) => chrome.storage.local.set({ settings: { ...(r.settings || {}), autoDownload: true } })).then(() => true)`)
 const db = (body) => swEval(`new Promise((done) => { const q = indexedDB.open("callscribe"); q.onupgradeneeded = () => q.transaction.abort(); q.onsuccess = () => { const d = q.result; const fin = (v) => { d.close(); done(v) }; try { (${body})(d, fin) } catch (e) { fin("ERR " + e) } }; q.onerror = () => done(null) })`)
 const row = (id) => db(`(d, fin) => { const g = d.transaction("sessions").objectStore("sessions").get(${JSON.stringify(id)}); g.onsuccess = () => { const s = g.result; if (s) s.utterances = (s.utterances || []).length; fin(s || null) } }`)
@@ -101,7 +108,7 @@ const countRows = () => db(`(d, fin) => { const g = d.transaction("sessions").ob
 // between its get and its create would be replaced by one 2 minutes out.
 const periodicSweep = () => swEval(`chrome.alarms.get("sweep").then((a) => Boolean(a && a.periodInMinutes))`)
 const kickSweep = async () => {
-  await waitFor(periodicSweep, 10000, 100)
+  if (!(await waitFor(periodicSweep, 10000, 100))) check(false, "the worker's periodic sweep alarm exists before a test fires it early")
   return swEval(`chrome.alarms.create("sweep", { when: Date.now() + 50 }).then(() => true, () => true)`)
 }
 
@@ -251,7 +258,7 @@ const cancelNextDownload = () => swEval(`(() => { globalThis.__cancelNext = 1; i
   await sleep(2500)
   await swEval(`(globalThis.__hold = false, true)`)
   await waitFor(async () => filesFor("tailend").length >= 2, 15000)
-  await sleep(1500)
+  await waitFor(async () => { const a = filesFor("tailend").find((f) => f.endsWith(".webm")); return a && fs.statSync(path.join(outDir, a)).size === 5000 }, 15000)
   const ft = filesFor("tailend")
   const audio = ft.find((f) => f.endsWith(".webm"))
   check(Boolean(audio) && fs.statSync(path.join(outDir, audio)).size === 5000, `the last chunk is in the exported audio (${JSON.stringify(ft)})`)
@@ -298,6 +305,30 @@ const cancelNextDownload = () => swEval(`(() => { globalThis.__cancelNext = 1; i
   await sleep(2000)
   check(Boolean(r1) && filesFor("resumejob").length === 1, `interrupted export resumed once (${JSON.stringify(filesFor("resumejob"))})`)
   check(Boolean(r2) && filesFor("adoptjob").length === 1 && r2.export.files.transcript.downloadId === pre, `started download adopted, not saved twice (${JSON.stringify(filesFor("adoptjob"))})`)
+}
+
+// ---------- 5c. resume adopts a download Chrome renamed with (1)
+{
+  console.log("-- resume adopts a download Chrome renamed with (1)")
+  const t0 = now() - 3600 * 1000
+  fs.mkdirSync(outDir, { recursive: true })
+  fs.writeFileSync(path.join(outDir, "renamedjob_bb2.md"), "a file that was here first")
+  // The old worker asked Chrome for this download; the name was taken, so Chrome added " (1)".
+  const requestedAt = now() - 50
+  const pre = await swEval(`new Promise((r) => chrome.downloads.download({ url: "data:text/markdown;base64,${Buffer.from("already saved").toString("base64")}", filename: "CallScribe/renamedjob_bb2.md", conflictAction: "uniquify", saveAs: false }, (id) => r(id)))`)
+  const renamed = await waitFor(async () => filesFor("renamedjob").includes("renamedjob_bb2 (1).md"), 10000)
+  check(renamed, `control: Chrome saved the download as renamedjob_bb2 (1).md (${JSON.stringify(filesFor("renamedjob"))})`)
+  const id = "slack-huddle-rs-bb2"
+  check(await putRows([{ id, platform: "slack-huddle", platformName: "Slack huddle", title: "renamedjob", startedAt: t0, updatedAt: t0 + 60000, endedAt: t0 + 60000, endReason: "left", tabId: 999999,
+    utterances: [{ speaker: "A", text: "renamed", start: t0 + 1000, end: t0 + 2000 }], audio: { chunks: 0, bytes: 0 }, todo: 1,
+    export: { state: "running", owner: "dead-worker", attempts: 1, nextAttemptAt: 0, folder: "CallScribe", base: "renamedjob_bb2", files: { transcript: { state: "starting", name: "CallScribe/renamedjob_bb2.md", requestedAt } }, log: [] } }]) === true,
+  `wrote an interrupted export job whose download Chrome renamed (pre-started download ${pre})`)
+  await kickSweep()
+  const r = await waitFor(async () => { const s = await row(id); return s && s.export && s.export.state === "done" && s }, 20000)
+  await sleep(2000)
+  const t = r && r.export.files.transcript
+  check(t && t.downloadId === pre && t.filename === "renamedjob_bb2 (1).md" && filesFor("renamedjob").length === 2,
+    `the renamed download is the job's transcript, not saved again (${JSON.stringify(t)}, ${JSON.stringify(filesFor("renamedjob"))})`)
 }
 
 // ---------- 5b. resume never adopts a manual mid-call export of the same name (review I-3)
@@ -456,7 +487,7 @@ const cancelNextDownload = () => swEval(`(() => { globalThis.__cancelNext = 1; i
 {
   console.log("-- stale-finalised call carries on in a new session")
   const tabC = await openTab()
-  const callRows = () => db(`(d, fin) => { const g = d.transaction("sessions").objectStore("sessions").getAll(); g.onsuccess = () => fin(g.result.filter((s) => /\\?manual/.test(s.url)).map((s) => ({ id: s.id, startedAt: s.startedAt, endedAt: s.endedAt, endReason: s.endReason, texts: (s.utterances || []).map((u) => u.text), chunks: s.audio ? s.audio.chunks : 0, export: s.export }))) }`)
+  const callRows = () => db(`(d, fin) => { const g = d.transaction("sessions").objectStore("sessions").getAll(); g.onsuccess = () => fin(g.result.filter((s) => /\\?manual/.test(s.url)).map((s) => ({ id: s.id, tabId: s.tabId, startedAt: s.startedAt, endedAt: s.endedAt, endReason: s.endReason, texts: (s.utterances || []).map((u) => u.text), chunks: s.audio ? s.audio.chunks : 0, export: s.export }))) }`)
   const firstRow = async () => (await callRows()).sort((a, b) => a.startedAt - b.startedAt)[0]
   await tabC.page(`window.__media().then(() => { window.__join(); caption("Alice Nguyen", "Before the laptop slept") ; return true })`)
   const r1 = await waitFor(async () => { const r = await firstRow(); return r && r.texts.includes("Before the laptop slept") && r.chunks > 0 && r }, 20000)
@@ -464,10 +495,14 @@ const cancelNextDownload = () => swEval(`(() => { globalThis.__cancelNext = 1; i
   const id1 = r1 && r1.id
   // The laptop sleeps: the tab is frozen and misses the liveness probe; its last save looks old.
   await send("Page.setWebLifecycleState", { state: "frozen" }, tabC.sessionId)
+  const probe = await swEval(`Promise.race([chrome.tabs.sendMessage(${r1 && r1.tabId}, { type: "tab-status" }).then(() => "answered", () => "refused"), new Promise((r) => setTimeout(() => r("timer"), 4000))])`)
+  check(probe === "timer", `a frozen tab leaves the liveness probe unanswered for 4 s (${probe})`)
   await db(`(d, fin) => { const tx = d.transaction("sessions", "readwrite"); const st = tx.objectStore("sessions"); const g = st.get(${JSON.stringify(id1)}); g.onsuccess = () => { const r = g.result; r.updatedAt = Date.now() - 3 * 60 * 1000; st.put(r) }; tx.oncomplete = () => fin(true) }`)
+  const kickedAt = Date.now()
   await kickSweep()
   const fin1 = await waitFor(async () => { const r = (await callRows()).find((x) => x.id === id1); return r && r.export && r.export.state === "done" && r }, 30000)
   check(fin1 && fin1.endReason === "stale", `control: the frozen call was finalised as stale and exported (${JSON.stringify(fin1 && { endReason: fin1.endReason, state: fin1.export && fin1.export.state })})`)
+  check(fin1 && fin1.export.claimedAt - kickedAt >= 3000, `the sweep gave the frozen tab its 3 s to answer, then went on (claimed ${fin1 && fin1.export.claimedAt - kickedAt} ms after the sweep was fired)`)
   // It wakes up mid-call and the call goes on.
   await send("Page.setWebLifecycleState", { state: "active" }, tabC.sessionId)
   await tabC.page(`(caption("Sahaj Jain", "After the laptop woke up"), true)`)
@@ -517,6 +552,30 @@ const cancelNextDownload = () => swEval(`(() => { globalThis.__cancelNext = 1; i
   check(live2 && !live2.endedAt, "control: the second session is still live 10 s later")
   const text = await badgeText()
   check(text === "REC", `the tab still shows REC for the second session 10 s later (${JSON.stringify(text)})`)
+}
+
+// ---------- 16. the offscreen document answers only the service worker (security)
+{
+  console.log("-- the offscreen document answers only the service worker")
+  const id = "slack-huddle-e2e-offs1"
+  await start(id, "offscreencall")
+  await update(id, "offscreencall")
+  await chunk(id, 0, 4000)
+  await end(id)
+  const both = await waitFor(async () => filesFor("offscreencall").length >= 2, 20000)
+  check(both, `control: the call's two files are saved, so the offscreen document exists (${JSON.stringify(filesFor("offscreencall"))})`)
+  const fromTab = await tab.ask({ target: "offscreen", type: "make-url", id })
+  check(!(fromTab && fromTab.url), `a tab asking the offscreen document for an audio URL gets none (${JSON.stringify(fromTab)})`)
+  const fromWorker = await swEval(`chrome.runtime.sendMessage({ target: "offscreen", type: "make-url", id: ${JSON.stringify(id)} })`)
+  const url = fromWorker && fromWorker.url
+  const read = () => swEval(`fetch(${JSON.stringify(url)}).then((r) => r.arrayBuffer()).then((b) => b.byteLength, (e) => "ERR " + e)`)
+  check(typeof url === "string" && url.startsWith("blob:chrome-extension://") && fromWorker.size === 4000 && (await read()) === 4000, `control: the worker gets a URL to the 4,000-byte audio and can read it (${JSON.stringify(fromWorker)})`)
+  await tab.ask({ target: "offscreen", type: "revoke", url })
+  const afterTab = await read()
+  check(afterTab === 4000, `a tab asking to free that URL changes nothing (${afterTab})`)
+  await swEval(`chrome.runtime.sendMessage({ target: "offscreen", type: "revoke", url: ${JSON.stringify(url)} })`)
+  const afterWorker = await read()
+  check(typeof afterWorker === "string" && afterWorker.startsWith("ERR"), `control: the worker freeing it makes it unreadable (${afterWorker})`)
 }
 
 await send("Browser.close").catch(() => {})
