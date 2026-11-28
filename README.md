@@ -151,9 +151,10 @@ npm test        # unit tests: caption merging and the union of Meet's caption fe
                 # captions, the Meet caption feed (decoding, utterance tracking), caption timing,
                 # the platform adapters, the content script, the page scripts (audio hook, Meet
                 # channel tap, render keepalive) and the bridge, the overlay, caption languages,
-                # the service worker, export state, transcript formatting, the database
-                # connection (reopened after Chrome closes it), packaging, the e2e helpers and
-                # repo checks (manifest paths, src syntax)
+                # the service worker, the offscreen document (audio URLs, freed after 15 minutes),
+                # export state, transcript formatting, the database connection (reopened after
+                # Chrome closes it), packaging, the e2e helpers and repo checks (manifest paths,
+                # src syntax)
 npm run e2e     # loads the extension in headless Chromium against a fake Slack huddle served as
                 # https://app.slack.com: checks transcript, speakers, trimmed rows, remote audio
                 # recorded while muted, and silence when muted and alone; Meet-style Web Audio
