@@ -611,6 +611,8 @@ const cancelNextDownload = () => swEval(`(() => { globalThis.__cancelNext = 1; i
   await end(id)
   const both = await waitFor(async () => filesFor("offscreencall").length >= 2, 20000)
   check(both, `control: the call's two files are saved, so the offscreen document exists (${JSON.stringify(filesFor("offscreencall"))})`)
+  const world = await tab.run(`typeof chrome !== "undefined" && typeof chrome.runtime?.sendMessage === "function"`)
+  check(world === true, `control: the tab's messages go out from its content-script world (${JSON.stringify(world)})`)
   const fromTab = await tab.ask({ target: "offscreen", type: "make-url", id })
   check(!(fromTab && fromTab.url), `a tab asking the offscreen document for an audio URL gets none (${JSON.stringify(fromTab)})`)
   const fromWorker = await swEval(`chrome.runtime.sendMessage({ target: "offscreen", type: "make-url", id: ${JSON.stringify(id)} })`)
