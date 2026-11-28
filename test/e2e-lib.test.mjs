@@ -86,8 +86,8 @@ test("selfSignedCert writes a key and certificate for the name", () => {
   }
 })
 
-test("pickSuites: no names gives the eight default suites in order", () => {
-  assert.deepEqual(pickSuites([]).map((s) => s.name), ["slack", "muted-alone", "webaudio", "meet-timing", "overlay", "recorder", "export", "upgrade"])
+test("pickSuites: no names gives the nine default suites in order", () => {
+  assert.deepEqual(pickSuites([]).map((s) => s.name), ["slack", "muted-alone", "webaudio", "meet-timing", "overlay", "recorder", "export", "upgrade", "storage"])
 })
 
 test("pickSuites: crash is picked only by name", () => {
@@ -97,7 +97,7 @@ test("pickSuites: crash is picked only by name", () => {
 })
 
 test("pickSuites: an unknown name throws and lists the suites", () => {
-  assert.throws(() => pickSuites(["nope"]), /Unknown e2e suite "nope"\. Suites: slack, muted-alone, webaudio, meet-timing, overlay, recorder, export, upgrade, crash/)
+  assert.throws(() => pickSuites(["nope"]), /Unknown e2e suite "nope"\. Suites: slack, muted-alone, webaudio, meet-timing, overlay, recorder, export, upgrade, storage, crash/)
 })
 
 test("every suite's script exists", () => {

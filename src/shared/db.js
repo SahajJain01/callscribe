@@ -11,9 +11,13 @@ const DB_NAME = "callscribe"
 const VERSION = 2
 let dbp = null
 
+// The cached connection is dropped when it can no longer be used: a version change (closed
+// here), a close Chrome made on its own (a disk error, the site's data cleared; LC-7) or a
+// failed open. Only while it is still the cached one: a late event from an old connection
+// must not drop its replacement.
 export function db() {
   if (dbp) return dbp
-  dbp = new Promise((resolve, reject) => {
+  const p = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, VERSION)
     req.onupgradeneeded = (ev) => {
       const d = req.result
@@ -42,11 +46,14 @@ export function db() {
     }
     req.onsuccess = () => {
       const d = req.result
-      d.onversionchange = () => { d.close(); dbp = null }
+      d.onversionchange = () => { d.close(); forget() }
+      d.onclose = forget
       resolve(d)
     }
-    req.onerror = () => { dbp = null; reject(req.error) }
+    req.onerror = () => { forget(); reject(req.error) }
   })
+  const forget = () => { if (dbp === p) dbp = null }
+  dbp = p
   return dbp
 }
 

@@ -83,6 +83,7 @@ export const SUITES = [
   { name: "recorder", script: "test/e2e/recorder.mjs", env: {}, tools: ["openssl", "ffmpeg"] },
   { name: "export", script: "test/e2e/export.mjs", env: {}, tools: ["openssl"] },
   { name: "upgrade", script: "test/e2e/upgrade.mjs", env: {}, tools: [] },
+  { name: "storage", script: "test/e2e/storage.mjs", env: {}, tools: [] },
   { name: "crash", script: "test/e2e/crash.mjs", env: {}, tools: ["openssl"], optional: true },
 ]
 

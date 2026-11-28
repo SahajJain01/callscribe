@@ -27,7 +27,6 @@ What the 2026-11-22 audit and the fixes that followed (released as 0.3.5) left o
 | LC-3 | Deleting a call while its export is running still writes its transcript (and possibly audio) to Downloads afterwards. | `src/background/index.js` (`saveFile`, `ensureOutput`, `delete`) | Reproduced. Fix: stop the job when the row is gone. |
 | LC-5 | A download that stays in progress (for example Chrome's "Ask where to save each file") uses up all five attempts in about 26 minutes; the call is then shown as not saved although the files land, and "Save again" duplicates them. | `src/shared/lifecycle.js` `settleExport`, `src/background/index.js` (`downloads.onChanged`) | State machine reproduced; the Save As trigger not confirmed. |
 | LC-6 | Audio blob URLs in the offscreen document are freed only by timers in the service worker, which Chrome suspends; a blob the size of the call's audio can stay in memory until the browser restarts. | `src/background/index.js`, `src/offscreen/offscreen.js` | Traced. |
-| LC-7 | An IndexedDB connection Chrome force-closed (disk error) is cached for good; audio exports then fail until the browser restarts. | `src/shared/db.js` (no `onclose`) | Suspected. One-line fix. |
 | Groundwork | `chrome.storage.local.get("settings").then((r) => onSettings(r.settings), () => {})` catches only a failed read: an error thrown inside `onSettings` on the first read escapes as an unhandled rejection, and the tab keeps its defaults for whatever `onSettings` had not done yet (applying the stored settings, the recorder, the overlay) until the settings next change. Found in groundwork Task 5; fix in a later plan. | `src/content/main.js` | Traced. |
 | 0.3.5 | A page-closed session end is sent once and not retried; if it is lost the 2-minute sweep ends the session, as before 0.3.5. On a back/forward-cache restore the old recorder's last chunk is refused. | `src/content/main.js` `endSession` | By design; listed so it is not rediscovered. |
 
@@ -59,5 +58,5 @@ None of these matters on Meet or Slack as they are today. A hostile page on thos
 | Id | What is wrong | Where |
 |---|---|---|
 | DT-08 | Upload the re-rendered store screenshots with the next release (the listing still shows the old ones). | `store/out/shot1.png`, `store/out/shot2.png` |
-| DT-15 | `db.js`, the popup and the offscreen document have no unit tests; the e2e suites do not run in CI. | `src/shared/db.js`, `src/popup/`, `src/offscreen/`, `.github/workflows/test.yml` |
+| DT-15 | The popup has no unit tests; `db.js`'s data functions are tested only in the `storage` e2e suite; the e2e suites do not run in CI. | `src/popup/`, `src/shared/db.js`, `test/e2e/storage.mjs`, `.github/workflows/test.yml` |
 | Node | The unit suite is run on Node 22.15 and later; older Node fails its module hooks. | `package.json` (`engines`), `test/helpers/` |
