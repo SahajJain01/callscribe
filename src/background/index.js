@@ -440,7 +440,9 @@ chrome.downloads.onChanged.addListener(async (d) => {
     const files = (s.export && s.export.files) || {}
     if (Object.values(files).some((f) => f && f.downloadId === d.id)) {
       wakeAgain.add(s.id)
-      runExport(s.id).then(() => { if (wakeAgain.has(s.id)) runExport(s.id) })
+      runExport(s.id)
+        .then(() => (wakeAgain.has(s.id) ? runExport(s.id) : undefined))
+        .catch((e) => console.warn("[CallScribe] export failed", s.id, e))
     }
   }
 })

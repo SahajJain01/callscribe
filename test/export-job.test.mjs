@@ -136,6 +136,27 @@ test("LC-5: the wait on a download just started is still 60 s, not the 2 s of a 
   assert.deepEqual(jobOf(bg, id), ["pending", true, 0])
 })
 
+test("an export a download event starts that fails (a storage error) is logged once, with no unhandled rejection", async (t) => {
+  const rejections = []
+  const onRejection = (e) => rejections.push(e)
+  process.on("unhandledRejection", onRejection)
+  t.after(() => process.off("unhandledRejection", onRejection))
+  const { bg, held, id } = await waitingCall(t)
+  const warn = t.mock.method(console, "warn", () => {})
+  // The row reads once for the download event's lookup, then fails as storage would on the claim.
+  const row = bg.store.sessions.get(id)
+  let reads = 0
+  const broken = { ...row }
+  Object.defineProperty(broken, "export", { enumerable: true, get() { if (++reads > 1) throw new Error("storage failed"); return row.export } })
+  bg.store.sessions.set(id, broken)
+  held[0]("complete")
+  await quiet()
+  assert.ok(reads > 1, "control: the export's claim read the row and failed")
+  assert.deepEqual(rejections.map(String), [])
+  const logged = warn.mock.calls.filter((c) => /export failed/.test(String(c.arguments[0])))
+  assert.equal(logged.length, 1, JSON.stringify(warn.mock.calls.map((c) => c.arguments.map(String))))
+})
+
 // ---- LC-3: deleting a call stops its export; LC-6: the worker frees audio URLs without a timer of its own
 const made = (bg) => bg.log.offscreen.filter((m) => m.type === "make-url").length
 const revoked = (bg) => bg.log.offscreen.filter((m) => m.type === "revoke").length

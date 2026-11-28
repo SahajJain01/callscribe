@@ -2,7 +2,7 @@
 
 What is planned next, and in which order: `docs/superpowers/plans/2026-11-28-callscribe-roadmap.md`.
 
-What the 2026-11-22 audit and the fixes that followed (released as 0.3.5) left open. The seven findings fixed in 0.3.5 are not listed; the plan is `docs/superpowers/plans/2026-11-22-audit-fixes-round-2.md`. Behaviour that is accepted as it is lives in `docs/known-gaps.md`. The ids (TR-05, LC-3, ...) are the audit's; its full reports and probes were kept outside git, in `.superpowers/audit/2026-11-22/`.
+What the 2026-11-22 audit and the fixes that followed (released as 0.3.5) left open. The seven findings fixed in 0.3.5 are not listed; the plan is `docs/superpowers/plans/2026-11-22-audit-fixes-round-2.md`. Behaviour that is accepted as it is lives in `docs/known-gaps.md`. The ids (TR-05, SEC-02, ...) are the audit's; its full reports and probes were kept outside git, in `.superpowers/audit/2026-11-22/`.
 
 "Reproduced" means a probe showed it against the real code. "Suspected" means the code path was traced but the trigger was not seen.
 
