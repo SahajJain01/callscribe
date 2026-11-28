@@ -96,10 +96,17 @@ export function adoptLegacy(s, { autoDownload, folder, base }) {
   return s
 }
 
-/** Manual "save again": a fresh job (new attempt count), same file names unless given. */
+/**
+ * Manual "save again": a fresh job (new attempt count), same file names unless given. Files
+ * already saved or still downloading are kept, so only the rest is started (item 61): a file
+ * is written once.
+ */
 export function resetExport(s, { folder, base }) {
   const prev = s.export || {}
   s.export = newJob(prev.folder || folder, prev.base || base)
+  for (const [k, f] of Object.entries(prev.files || {})) {
+    if (f && (f.state === "complete" || isDownloading(f))) s.export.files[k] = f
+  }
   s.export.log = (prev.log || []).slice(-10)
   delete s.exportDoneAt
   delete s.legacy

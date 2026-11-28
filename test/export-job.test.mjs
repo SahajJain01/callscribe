@@ -273,3 +273,62 @@ test("LC-3: a call deleted while a resumed export looks for the download an earl
   assert.equal(bg.store.sessions.has(id), false)
   await settled(swept, "the sweep")
 })
+
+// ---- item 61: Save again saves only what is missing
+test("item 61: Save again after a canceled audio download saves the audio only", async () => {
+  let cancel = true
+  const bg = await loadBackground({
+    tabs: new Map([[5, () => ({ session: null })]]),
+    finishDownload: (item, done) => setTimeout(() => (cancel && item.filename.endsWith(".webm") ? done("interrupted", "USER_CANCELED") : done("complete")), 5),
+  })
+  const id = "google-meet-again-j1010"
+  assert.deepEqual(await bg.send(startMsg(id), bg.fromTab(5)), { ok: true })
+  assert.deepEqual(await bg.send(chunk(id), bg.fromTab(5)), { ok: true })
+  assert.deepEqual(await bg.send(endMsg(id), bg.fromTab(5)), { ok: true })
+  assert.equal(bg.store.sessions.get(id).export.state, "canceled", "control: the audio download was canceled")
+  assert.deepEqual(exts(bg), ["webm", "md"], "control")
+  cancel = false
+  assert.deepEqual(await bg.send({ type: "export", id }, bg.popup), { ok: true })
+  assert.deepEqual(exts(bg), ["webm", "md", "webm"], "only the audio is saved again")
+  const job = bg.store.sessions.get(id).export
+  assert.equal(job.state, "done")
+  assert.equal(job.files.transcript.downloadId, 2, "the transcript already saved is kept")
+})
+
+test("item 61: Save again while a download is still in progress starts no second copy of it", async (t) => {
+  const { bg, held, id } = await waitingCall(t)
+  assert.deepEqual(jobOf(bg, id), ["pending", true, 0], "control: the job waits on Chrome")
+  const reply = bg.send({ type: "export", id }, bg.popup)
+  await quiet()
+  t.mock.timers.tick(2000)
+  await quiet()
+  assert.deepEqual(exts(bg), ["md"], "no second download of the transcript still downloading")
+  assert.deepEqual(await settled(reply, "the export reply"), { ok: true })
+  held[0]("complete")
+  await quiet()
+  assert.equal(bg.store.sessions.get(id).export.state, "done")
+  assert.equal(bg.log.downloads.length, 1)
+})
+
+test("item 61: Save again after the transcript failed saves a transcript that names the audio file already saved", async () => {
+  let fail = true
+  const bg = await loadBackground({
+    tabs: new Map([[5, () => ({ session: null })]]),
+    finishDownload: (item, done) => setTimeout(() => (fail && item.filename.endsWith(".md") ? done("interrupted", "FILE_FAILED") : done("complete")), 5),
+  })
+  const id = "google-meet-again-k1111"
+  assert.deepEqual(await bg.send(startMsg(id), bg.fromTab(5)), { ok: true })
+  assert.deepEqual(await bg.send(chunk(id), bg.fromTab(5)), { ok: true })
+  assert.deepEqual(await bg.send(endMsg(id), bg.fromTab(5)), { ok: true })
+  const row = bg.store.sessions.get(id)
+  assert.equal(row.export.files.audio.state, "complete", "control: the audio is saved")
+  Object.assign(row.export, { state: "failed", attempts: 5 })
+  delete row.todo
+  fail = false
+  assert.deepEqual(await bg.send({ type: "export", id }, bg.popup), { ok: true })
+  assert.deepEqual(exts(bg), ["webm", "md", "md"], "only the transcript is saved again")
+  assert.equal(bg.store.sessions.get(id).export.state, "done")
+  const last = bg.log.downloads[bg.log.downloads.length - 1]
+  const text = Buffer.from(last.url.split("base64,")[1], "base64").toString("utf8")
+  assert.match(text, /^- Audio backup: .+\.webm /m)
+})

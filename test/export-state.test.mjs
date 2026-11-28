@@ -501,3 +501,29 @@ test("an output marked in progress without a download id is not waiting: it is s
   assert.equal(s.export.waiting, undefined)
   assert.equal(s.export.attempts, 1)
 })
+
+// ---- item 61: Save again saves only what is missing
+test("Save again keeps the files already saved and starts only the rest", () => {
+  const saved = { state: "complete", name: "CallScribe/b.md", downloadId: 8, filename: "b.md" }
+  const s = ended({}, { state: "canceled", files: { audio: { ...canceledFile }, transcript: saved } })
+  delete s.todo
+  L.resetExport(s, { folder: "Other", base: "other" })
+  assert.equal(s.export.state, "pending")
+  assert.equal(s.export.attempts, 0)
+  assert.deepEqual(s.export.files, { transcript: saved })
+  assert.equal(L.outputAction(s.export.files.audio), "start")
+  assert.equal(L.outputAction(s.export.files.transcript), "keep")
+  assert.equal(s.export.base, "b")
+  assert.equal(s.todo, 1)
+
+  const audio = { state: "complete", name: "CallScribe/b.webm", downloadId: 1, filename: "b (1).webm" }
+  const f = ended({}, { state: "failed", attempts: 5, files: { audio, transcript: { state: "interrupted", error: "FILE_FAILED", downloadId: 2 } } })
+  L.resetExport(f, { folder: "CallScribe", base: "b" })
+  assert.deepEqual(f.export.files, { audio })
+  assert.equal(L.transcriptAudioRef(f), "b (1).webm")
+
+  const w = ended({}, { state: "pending", waiting: true, files: { audio: { ...canceledFile }, transcript: inProgress(5) } })
+  L.resetExport(w, { folder: "CallScribe", base: "b" })
+  assert.deepEqual(w.export.files, { transcript: inProgress(5) })
+  assert.equal(L.outputAction(w.export.files.transcript), "check")
+})

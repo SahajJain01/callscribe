@@ -244,6 +244,14 @@ const cancelNextDownload = () => swEval(`(() => { globalThis.__cancelNext = 1; i
   check(s && !s.todo && !s.exportDoneAt && filesFor("cancelaudio").filter((f) => f.endsWith(".webm")).length === 0, `audio recorded as canceled, not retried, never due for retention (${s && s.export && s.export.state})`)
   const entry = await popupEntry(id)
   check(entry && /Not saved/.test(entry.text) && entry.buttons.includes("export:Save again"), "popup shows Not saved with Save again")
+  // Save again saves the audio only: the transcript already in Downloads is not written twice (item 61).
+  await popupEval(`(() => { document.querySelector('#list li[data-id=${JSON.stringify(id)}] button[data-a="export"]').click(); return true })()`)
+  const done = await waitFor(async () => { const r = await row(id); return r && r.export && r.export.state === "done" && r }, 20000)
+  check(Boolean(done), "Save again saved it")
+  await sleep(2000)
+  const fa = filesFor("cancelaudio")
+  check(fa.filter((f) => f.endsWith(".webm")).length === 1 && fa.filter((f) => f.endsWith(".md")).length === 1 && fa.length === 2 && !fa.some((f) => f.includes("(")),
+    `Save again saved the audio only, no second transcript (${JSON.stringify(fa)})`)
 }
 
 // ---------- 2. two finalizers and a sweep at once (F4)
