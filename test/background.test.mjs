@@ -107,6 +107,18 @@ test("a transcript save the worker takes shows REC again; one it refuses does no
   assert.deepEqual(bg.log.badge.slice(n).map((b) => b.text), [""], JSON.stringify(bg.log.badge.slice(n)))
 })
 
+test("a save that lands after its call ended does not show REC", async () => {
+  // autoDownload off: the ended call's export is "off", so ownWrite still accepts a late save.
+  const bg = await loadBackground({ tabs: new Map([[5, () => ({ session: null })]]), settings: { autoDownload: false } })
+  const id = "google-meet-late-l5555"
+  assert.deepEqual(await bg.send(startMsg(id), bg.fromTab(5)), { ok: true })
+  assert.deepEqual(await bg.send({ type: "session-end", id, reason: "left", at: Date.now() }, bg.fromTab(5)), { ok: true })
+  assert.equal(bg.store.sessions.get(id).export.state, "off", "control: the ended call's export is off")
+  assert.deepEqual(await bg.send({ type: "session-update", id, rev: 1, title: "Standup", utterances: [], captionsOn: true }, bg.fromTab(5)), { ok: true },
+    "control: the late save is accepted")
+  assert.equal(lastBadge(bg, 5), "", JSON.stringify(bg.badgeTexts(5)))
+})
+
 test("after a long sleep the live session of a tab can lose REC when a leftover one is swept, and has it back at its next save", async () => {
   const { bg, A, B } = await twoInOneTab(5)
   bg.store.sessions.get(A).updatedAt = Date.now() - 12 * MIN
